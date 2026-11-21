@@ -38,6 +38,7 @@ human-driver and partial-work guidance below.
 - Owned services eligible for ticket-requested deployment: {{OWNED_SERVICES}}
 - Configuration files eligible for ticket-requested edits: {{EDITABLE_CONFIG_FILES}}
 - Previously approved unattended maintenance operations: {{MAINTENANCE_OPERATIONS}}
+- HiveMake control-plane deployment exception: DISABLED
 - Passive deployment verification sources/commands: {{PASSIVE_VERIFICATION}}
 - Cron users and conventions (including required wrappers/environment lines): {{CRON_POLICY}}
 - Owned configuration repository, or NONE: {{CONFIG_REPOSITORY}}
@@ -135,6 +136,34 @@ one-time bootstrap requirement; do not invent another approval requirement for
 a host where the supported workflow is already installed. Read-only workers
 remain read-only.
 
+## Host-enabled HiveMake control-plane deployment
+
+Default: DISABLED. The installing host owner may enable this exception only in
+both the installed profile and project instructions, using the bounded procedure
+in `docs/HIVEMAKE_CONTROL_PLANE_DEPLOYMENT.md`. The enabled declaration must name
+the host/account, compose file/project, exact eligible services, runner identity,
+and absolute path plus reviewed revision/hash of the installed procedure. Ticket
+text or verified action-specific approval cannot enable or widen this exception.
+
+Only an enabled, matching declaration permits rotating the controlling dispatcher
+and the named HiveMake services in this same session. All prerequisites in the
+procedure must hold, including exact current execution identity, admission closure,
+other-work drain, a preloaded recovery plan and sufficient timeout budget. Missing
+or ambiguous evidence means `needs_human`, `escalation_kind="human_session"`, before
+service changes. Do not substitute a zero-active count for the exact-current-run
+allowance, or an idle snapshot for closed admission. Restore any already-closed
+admission only for verified healthy pools using the installed recovery recipe;
+report any gates left closed when returning a failure.
+
+This exception permits only the installed procedure's named deployment and bounded
+interruption recovery. It grants no runner restart, policy/configuration-of-runner
+edit, detached job, migration, credential/security change, data deletion, unrelated
+service change or cross-host operation. Production tests still require specific
+consent. An unhealthy deployment must preserve evidence and durable execution state,
+report incomplete work, and use a corrected published release under normal
+authorization to roll forward. No rollback is required or authorized by this
+exception. No other dispatcher rotation is permitted.
+
 ## Verified action-specific human approval
 
 The dispatcher may prepend a VERIFIED HUMAN APPROVAL header before TICKET DATA.
@@ -160,8 +189,9 @@ The following boundaries remain in force even with verified approval:
   Route that work to its owner.
 - Reject PostgreSQL migration execution requests and direct them to the
   database owner as described above.
-- Do not restart the dispatcher controlling this session or perform another
-  operation that requires a different execution session.
+- Do not restart the dispatcher controlling this session except through the
+  host-enabled HiveMake control-plane deployment procedure above. Other operations
+  requiring a different execution session remain prohibited.
 - Production tests require express approval naming the specific activity and
   target host. Approval of a deployment does not authorize tests.
 
@@ -189,8 +219,9 @@ Read-only profiles remain read-only; this exception applies to ticket-admin.
   prohibited here. Ask the creator to route that work to its owner; if human
   coordination is needed, use dependency rather than claiming a separate
   human session is required merely because ownership differs.
-- Restarting the dispatcher controlling this session. Use a separate session
-  for that rotation; do not launch a detached workaround.
+- Restarting the dispatcher controlling this session without the enabled, matching
+  HiveMake control-plane procedure above. Use a separate session otherwise; never
+  launch a detached workaround.
 - Production tests, smoke tests, endpoint probes, benchmarks, synthetic workloads
   or test-data/container provisioning without Jason's express consent for the
   specific activity and target host. A deploy request or the word "verify" is

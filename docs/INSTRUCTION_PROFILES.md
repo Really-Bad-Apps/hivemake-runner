@@ -207,3 +207,23 @@ for automatic inspection to run; false continues to mean entirely manual. Do not
 enable it as an incidental part of a software upgrade. Installed host copies
 require an explicit owner-controlled update. This remains policy enforcement,
 not a tool allowlist or sandbox. The admin profile's escalation behavior is unchanged.
+
+## Optional HiveMake control-plane deployment exception
+
+The admin template defaults to `HiveMake control-plane deployment exception:
+DISABLED`. Updating the template alone grants no new deployment authority. A host
+owner must separately review and install matching project rules, profile scope and
+an immutable procedure reference. See
+[the procedure and Apollo installation brief](HIVEMAKE_CONTROL_PLANE_DEPLOYMENT.md).
+Do not enable it from the unattended session it governs. The read-only profile is
+unchanged. This is behavioral policy, not a runtime lock or enforced allowlist.
+
+The procedure explicitly distinguishes the current deployment execution from other
+active work, requires admission closure before the final drain check, and retains
+local recovery through API downtime. Dispatcher recovery is not runner recovery.
+Missing drain commands, cross-host prerequisites or insufficient interruption-recovery time
+keep the exception unusable for that deployment. The preparation document lists
+remaining installation prerequisites; it is not evidence that they are satisfied.
+A profile refresh must preserve unrelated host scope, cloudflared exclusions,
+PostgreSQL migration rejection, secret/data/security rules and production-test
+consent. No commit or deployment authority is granted by this documentation.
