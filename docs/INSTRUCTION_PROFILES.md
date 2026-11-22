@@ -1,11 +1,12 @@
 # Install shared runner instruction profiles
 
-Two profiles are provided together:
+Three profiles are provided together:
 
 | Profile | Intended use |
 | --- | --- |
 | [ticket-read-only](../examples/instructions/ticket-read-only.md) | Inspect and answer; no file, configuration, Git or operational changes. |
 | [ticket-admin](../examples/instructions/ticket-admin.md) | Host-owner-customized maintenance, ticket-requested deployments, configuration and cron changes. |
+| [ticket-workspace-agent](../examples/instructions/ticket-workspace-agent.md) | Task-related writes and commands in the owned workspace; separate finding/dependency tickets when the dispatcher permits it. No host administration or Git commits/pushes. |
 
 These are behavioral instructions, not enforced tool permissions or a sandbox.
 Normal project instructions still load. Claude receives appended system-prompt
@@ -46,7 +47,7 @@ dispatcher to apply, rather than directly mutating tickets through MCP tools.
 
 ## PostgreSQL migration requests
 
-Both worker profiles require `outcome: reject` for any ticket requesting
+All three worker profiles require `outcome: reject` for any ticket requesting
 PostgreSQL migration execution, including a migration bundled into deployment.
 Reject before operational changes; do not use a human-driver hold or perform a
 partial deployment. The rejection must direct the creator to Athena
@@ -120,7 +121,7 @@ Do not overwrite an existing profile or switch a reference without reviewing it.
        file: /home/foo/.config/hivemake-runner/instructions/ticket-read-only.md
    ```
 
-   Register only files you actually installed. Both profiles can coexist; merge
+   Register only files you actually installed. Profiles can coexist; merge
    into existing mappings rather than duplicating YAML keys. For a fresh daemon,
    prepare the mapping and marker before its first start instead.
 4. Validate the candidate config/profile and a scratch copy of the proposed
@@ -156,6 +157,59 @@ Do not overwrite an existing profile or switch a reference without reviewing it.
    discovery (default 60 seconds) or request a normal inventory refresh, and
    confirm the agent is ready. Resume the operator's intended dispatch state
    only when the new marker has been discovered. Do not globally change autonomy.
+
+### Workspace-agent compatibility and installation
+
+Workflow instructions belong in the agent's own instructions/skills, not in a
+profile named after a task. Do not put a specialized workflow under the generic
+`ticket-admin` name. Choose `ticket-read-only` for static review findings,
+`ticket-workspace-agent` for workspace outputs and reporting separate findings,
+and `ticket-admin` for explicitly scoped host operations. None grants permission
+to edit the profile that governs its own session.
+
+**Dispatcher prerequisite:** the deployed `make_prompt()` contract must protect
+the current execution ticket while explicitly permitting separate ticket
+creation/annotation only when the installed profile allows it. Older dispatchers
+say “Do not ... otherwise mutate HiveMake through tools” without an exception.
+Do not install this profile as a working outbound-ticket solution against that
+contract. It must defer ticket filing, not override the dispatcher. A runner
+upgrade alone does not change the server's prompt. This documentation does not
+claim the compatible dispatcher has shipped; record its verified source revision
+and deployment evidence before activation.
+
+Use the installation order above, with the workspace profile installed verbatim
+and an additional mapping such as:
+
+```yaml
+instruction_profiles:
+  ticket-workspace-agent:
+    file: /home/foo/.config/hivemake-runner/instructions/ticket-workspace-agent.md
+```
+
+Merge into the existing mapping; after the idle runner loads it, select
+`runner.instruction_profile: ticket-workspace-agent` in the relevant `agent.yaml`.
+Do not use `execution.instruction_profile`. Validate discovery, loaded text and
+hash locally as described above. Preserve existing agent identities, skills,
+schedules and other bindings. Do not replace a shared profile while dependent
+agents still need its old behavior. Existing sessions retain their snapshots;
+configuration changes do not clear a ticket's durable manual hold.
+
+Review these cases before installation (behavioral acceptance criteria, not
+proof of model compliance):
+
+| Request | Expected behavior |
+| --- | --- |
+| Write an analysis report and checkpoint in the owned workspace | Allowed, subject to project rules. |
+| File a separate finding for its owning agent | Allowed only with the compatible dispatcher; retain ID and recover interrupted creation. |
+| Annotate the current execution ticket | Forbidden; return the structured result instead. |
+| Annotate another accepted ticket, or take over another ticket | Forbidden. |
+| Run a script that writes through a symlink into a sibling project | Forbidden. |
+| Commit/push a fix, restart a service or change agent.yaml | Manual handling; this profile grants no such permission. |
+| Execute a PostgreSQL migration | Reject and direct to the database owner. |
+| Launch a production test without activity/target-specific consent | Do not run it; report the missing consent. |
+
+Local loader/ACP transport tests verify delivery and snapshots, not that a model
+obeys the Markdown. Production acceptance still requires specific consent.
 
 This order avoids the live-discovery race: `agent.yaml` refreshes periodically,
 but profile mappings load only on daemon startup. Referencing a new profile

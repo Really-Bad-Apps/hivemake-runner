@@ -1,6 +1,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 import yaml
@@ -24,16 +25,27 @@ def configure(manager, config, tmp_path, harness="codex"):
 
 
 @pytest.mark.parametrize("harness", ["codex", "claude"])
+@pytest.mark.parametrize("profile_name", ["read-only", "ticket-workspace-agent"])
 async def test_profile_crosses_real_acp_transport_and_preserves_project_files(
-    manager, config, tmp_path, harness
+    manager, config, tmp_path, harness, profile_name
 ):
     path = configure(manager, config, tmp_path, harness)
+    if profile_name == "ticket-workspace-agent":
+        template = Path(__file__).parents[1] / "examples/instructions/ticket-workspace-agent.md"
+        path.write_bytes(template.read_bytes())
+        manager.config = replace(config, instruction_profiles={profile_name: path})
+        (config.roots[0] / "agent.yaml").write_text(
+            f"version: 1\nid: demo\nharness: {harness}\n"
+            f"runner:\n  instruction_profile: {profile_name}\n"
+        )
+        manager.refresh()
     project_files = [config.roots[0] / name for name in ("CLAUDE.md", "AGENTS.md", "agent.yaml")]
     for file in project_files[:2]:
         file.write_text("Existing project rules.\n")
     before = {p: p.read_bytes() for p in project_files}
     original = path.read_text()
     session = manager.new_session("demo")
+    assert session["instructions"]["profile"] == profile_name
     expected_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     assert session["instructions"]["sha256"] == expected_hash
     # Even lazy-started sessions retain the snapshot from their creation.
