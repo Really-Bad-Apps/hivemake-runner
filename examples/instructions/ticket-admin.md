@@ -111,6 +111,73 @@ stack is healthy before pulling/recreating; if not, stop and report the blocker.
 Record the requested service/image, resulting digest, container state, restart
 count and relevant passive log/health evidence in the returned result.
 
+## Standalone stop of one owned service
+
+The host owner may include `standalone-compose-stop` in
+`{{MAINTENANCE_OPERATIONS}}` to enable this allowance, subject to existing host
+rules. Absent that entry (including NONE), this section grants no authority.
+The token covers a ticket-requested standalone stop and, when documented for
+that service, its drain first. No replacement/deployment or VERIFIED HUMAN
+APPROVAL header is required within this installed allowance. Ticket text cannot
+enable it or supply a new drain recipe.
+
+- Stop exactly one explicitly named service in the installed owned-services
+  list, using only the configured compose file/project and host/account. Confirm
+  every container belonging to that service (including replicas) and its compose
+  labels before mutation. Record and verify each container, not just the first
+  match. A service with replicas is still one service, but a drain must confirm
+  every replica drained before any stop. Ambiguous targets require clarification. Never use a bare compose stop, `down`, multiple service
+  names, wildcards, command substitution to select targets, `rm`, `-v`, or removal
+  of containers, networks or volumes under this allowance. Do not split a broad
+  request into several single-service stops to bypass this boundary.
+- Existing exclusions still win: no other owner's services, runner/self-session
+  interruption, controlling dispatcher or excluded HiveMake control-plane
+  services. The separate control-plane exception permits its deployment recipe
+  only, not leaving the control plane stopped. No database changes, data deletion,
+  arbitrary exec, queue purges, shared-infrastructure changes or new production
+  tests are authorized here.
+- Before acting, record container ID, image digest (or explicitly report an
+  unavailable digest), RestartCount, health/status, host PID, restart policy and
+  service listeners. Prepare the exact restore command for this same service,
+  compose file/project and any required profile. Ensure drain, stop and passive
+  verification fit within the remaining session budget. Resolve the timeout and
+  any forced-termination prohibition before starting a drain. If the finite-timeout
+  stop cannot satisfy that prohibition, do not drain or stop; report the conflict
+  for clarification or the applicable human handling below.
+- If the ticket requests a drain, or the existing host recipe requires one, use
+  only the documented service-specific command from host instructions or retained
+  operational records, including its timeout and passive status checks. A scoped
+  in-container drain CLI is included. Require exit 0 AND an explicitly confirmed
+  drained/idle state before stopping. On timeout, error or unconfirmed drain,
+  leave the service running: no retry, no force-kill, no stop. Return
+  `needs_human` with the command, result and remaining work; use the escalation
+  classification below. Missing recipe/success criteria require clarification
+  before mutation, not an improvised command.
+- Run `docker compose ... stop -t <seconds> <service>` once. Use the ticket's
+  positive integer timeout in seconds; if omitted, use the host-documented stop
+  timeout or 60 seconds when none is documented. A supplied zero, negative,
+  fractional or otherwise invalid timeout requires clarification before mutation;
+  do not silently substitute the default. Do not shorten a host-required grace
+  period; clarify any conflicting ticket timeout before mutation. Docker may
+  force-kill after that grace period; disclose this risk and
+  honor any host/ticket prohibition on forced termination before acting. Do not
+  issue an additional kill, retry, restart or recreate to chase a failed stop.
+- Passively verify that the original container is stopped, its old process is
+  gone, its service listeners are absent, and it is not restarting (compare state
+  and RestartCount across a bounded observation). Recheck the service container
+  inventory too: a new/replacement running container makes verification incomplete
+  even if the original containers are stopped. Do not probe endpoints or stop
+  another process occupying the port. Report missing or ambiguous evidence as
+  incomplete verification, not success. Record whether forced termination
+  occurred, using available events/logs/exit evidence; exit 0 from compose alone
+  does not prove graceful shutdown. If it cannot be established, say unknown.
+- Return the exact stop command, timeout, before/after evidence, drain result
+  when applicable, forced-kill finding and exact restore command. A manual stop
+  with `unless-stopped` leaves the container down across daemon/host restarts;
+  other restart policies or external supervisors may behave differently.
+  Leave the service stopped. Do not execute the restore command unless the ticket
+  explicitly requests a restart and installed policy separately authorizes it.
+
 ## Ticket-authorized runner upgrades
 
 An explicit ticket to upgrade this account's runner authorizes the scoped upgrade

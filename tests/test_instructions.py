@@ -25,13 +25,13 @@ def configure(manager, config, tmp_path, harness="codex"):
 
 
 @pytest.mark.parametrize("harness", ["codex", "claude"])
-@pytest.mark.parametrize("profile_name", ["read-only", "ticket-workspace-agent"])
+@pytest.mark.parametrize("profile_name", ["read-only", "ticket-workspace-agent", "ticket-admin"])
 async def test_profile_crosses_real_acp_transport_and_preserves_project_files(
     manager, config, tmp_path, harness, profile_name
 ):
     path = configure(manager, config, tmp_path, harness)
-    if profile_name == "ticket-workspace-agent":
-        template = Path(__file__).parents[1] / "examples/instructions/ticket-workspace-agent.md"
+    if profile_name != "read-only":
+        template = Path(__file__).parents[1] / f"examples/instructions/{profile_name}.md"
         path.write_bytes(template.read_bytes())
         manager.config = replace(config, instruction_profiles={profile_name: path})
         (config.roots[0] / "agent.yaml").write_text(
