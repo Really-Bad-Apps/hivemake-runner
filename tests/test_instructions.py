@@ -136,7 +136,9 @@ async def test_missing_file_after_discovery_still_prevents_session(manager, conf
 
 
 @pytest.mark.parametrize("harness", ["codex", "claude"])
-@pytest.mark.parametrize("with_profile", [False, True])
+@pytest.mark.parametrize("profile_name", [
+    None, "ticket-admin", "ticket-read-only", "ticket-workspace-agent",
+])
 @pytest.mark.parametrize("inherited_background", [None, "0"])
 async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     manager: Manager,
@@ -144,7 +146,7 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     harness: str,
-    with_profile: bool,
+    profile_name: str | None,
     inherited_background: str | None,
 ) -> None:
     if inherited_background is None:
@@ -152,8 +154,11 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     else:
         monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", inherited_background)
     profile_text = None
-    if with_profile:
-        profile_text = configure(manager, config, tmp_path, harness).read_text()
+    if profile_name:
+        path = configure(manager, config, tmp_path, harness)
+        template = Path(__file__).parents[1] / f"examples/instructions/{profile_name}.md"
+        path.write_bytes(template.read_bytes())
+        profile_text = path.read_text()
     else:
         (config.roots[0] / "agent.yaml").write_text(
             f"version: 1\nid: demo\nharness: {harness}\n"
@@ -165,18 +170,21 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     result = manager.get_run(execution_id)
     assert result["status"] == "completed"
     seen = json.loads(result["response"].split(": ", 1)[1])
-    assert seen["blocks"][0] == UNATTENDED_TURN_INSTRUCTIONS
+    lifecycle = seen["blocks"][0]
+    assert lifecycle.startswith(UNATTENDED_TURN_INSTRUCTIONS)
+    assert f"Configured runner run_timeout: {config.run_timeout:g} seconds." in lifecycle
+    assert "This limits the session, not an authorized detached job." in lifecycle
     assert seen["blocks"][-1] == "inspect_profile"
     assert seen["background_disabled"] == (
         "1" if harness == "claude" else inherited_background
     )
-    if with_profile and harness == "claude":
+    if profile_name and harness == "claude":
         assert seen["options"]["systemPrompt"] == {
             "type": "preset", "preset": "claude_code", "append": profile_text,
         }
     else:
         assert "systemPrompt" not in seen["options"]
-    if with_profile and harness == "codex":
+    if profile_name and harness == "codex":
         assert len(seen["blocks"]) == 3
         assert profile_text in seen["blocks"][1]
     else:
@@ -194,6 +202,7 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     run = manager.submit(interactive["id"], "inspect_profile")
     await wait_finished(manager, run["id"])
     seen = json.loads(manager.get_run(run["id"])["response"].split(": ", 1)[1])
-    assert UNATTENDED_TURN_INSTRUCTIONS not in seen["blocks"]
+    assert all(not block.startswith(UNATTENDED_TURN_INSTRUCTIONS) for block in seen["blocks"])
+    assert all("Configured runner run_timeout:" not in block for block in seen["blocks"])
     assert seen["background_disabled"] == inherited_background
     assert interactive["id"] in manager.sessions

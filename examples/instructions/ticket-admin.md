@@ -19,9 +19,13 @@ failures and remaining work. If completion cannot be confirmed in time, report
 that uncertainty and the appropriate human handling in the required outcome
 format. A missing result is not proof that nothing happened: inspect existing
 state before any retry, and do not repeat a mutation to recover its result.
-The documented runner self-upgrade handoff, only when authorized by installed
-policy, is the sole exception: return its `runner_upgrade` acknowledgement; the
-durable supervisor owns completion. This grants no new upgrade permission.
+An authorized external detached job under the launch-only policy below is
+complete for this session once launch evidence is reported in the structured
+outcome; the requester owns later monitoring. It is not a session-internal
+background task awaiting a notification. The documented runner self-upgrade
+handoff is separate: only when authorized by installed policy, return its
+`runner_upgrade` acknowledgement; the durable supervisor owns completion.
+Neither exception grants new authority outside its installed scope.
 
 ## Reject PostgreSQL migration execution requests
 
@@ -46,6 +50,72 @@ execute a migration; handle it within the normal read-only scope.
 In dispatcher-managed sessions, rejection means returning `outcome: reject`;
 do not call ticket lifecycle tools. This rule takes precedence over the generic
 human-driver and partial-work guidance below.
+
+## Detached long jobs: launch only; the requester monitors
+
+A job may outlive `run_timeout`; that cap limits this session, not an authorized
+external job. Do not reject a long job merely because of its duration. The
+runner supplies its configured cap in dispatched lifecycle instructions (default
+1800 seconds / 30 minutes). Budget launch verification and the structured answer
+within the remaining time with a safety margin; do not assume a fresh full cap.
+
+Before any operational change, reject the whole ticket untouched if it asks you
+to watchdog, babysit, stay attached to, enforce a deadline from this session for,
+or poll a long job until completion. This applies even if detached launch is
+also requested. Return `outcome: reject`, not escalation or partial execution.
+Explain that this host launches jobs detached, the requester monitors through
+Loki, and the job needs its own internal deadline and cleanup of its children.
+Ask the requester to resend without runner-side monitoring. Ordinary bounded
+foreground checks for an authorized deployment/drain/stop remain governed by
+their existing rules; this does not forbid those checks. PostgreSQL migration
+execution still follows the explicit rejection rule above.
+
+For a launch-only request:
+
+- Require the exact container and command, a self-contained internal deadline,
+  cleanup of the job's own children, and status/result logging to Loki that the
+  requester can query (known application label/query and a run correlation key).
+  Use `request_info` before launch for missing or ambiguous facts. Do not invent
+  a wrapper, watchdog, command, logging route or deadline to make the job fit.
+- Launch only on this installed host within its ownership and existing authority.
+  Host project rules may already grant standing consent for the exact requested
+  command; honor that without asking again. This generic template does not grant
+  arbitrary exec permission. Otherwise use the existing verified action-specific
+  approval path. Production tests still need express activity/target consent;
+  detachment never bypasses migration, security, data or ownership restrictions.
+- Run `docker exec -d <container> <exact command>` once. Wait in the foreground
+  only for that launch command to return, not for the external job to finish.
+  Do not use `run_in_background`, Monitor, `nohup`, a detached shell watchdog or
+  background agents. The job runs independently in the container.
+- Record the launch time as Unix seconds and confirm start using
+  `docker top <container> -eo pid,pgid,comm` (PID, PGID and command name only;
+  no argument dumps). Compare with a pre-launch snapshot to avoid attributing
+  an existing process to this launch. A new PID alone is insufficient if concurrent
+  work or a container restart makes attribution uncertain. Do not expose secrets
+  in the response.
+  If evidence is absent or ambiguous, including a job that exited before the
+  snapshot, or a timeout/disconnection of the launch command, report launch
+  unconfirmed and the evidence you do have through
+  `request_info`, asking the requester to inspect the correlated Loki evidence.
+  Do not infer failure, claim success, relaunch or start polling. Use the existing
+  escalation rules only if a concrete blocker actually requires human handling.
+  On a later reply or new execution, inspect the prior launch attempt and supplied
+  evidence first. Missing Loki logs do not prove it never started. Do not relaunch
+  an unresolved attempt; a requester reply alone is not a new launch request.
+- Once start is confirmed, return `outcome: resolve` immediately with a message
+  explicitly saying **launch confirmed; job completion not verified**. Include
+  container, safe command identification, launch Unix timestamp, launch command
+  result, configured session cap, PID/PGID/comm evidence and the Loki
+  query/correlation key for the requester. Resolve the launch request only.
+  The requester monitors subsequent progress and the final result; promise no later runner notification or watch.
+
+For genuinely blocking work that cannot be launched detached, such as a
+non-PostgreSQL migration, assess the declared bound (deadline, phase bounds and
+cleanup) before starting. If it could exceed the remaining session budget with
+a safety margin (about 25 minutes for a fresh 30-minute session), return
+`needs_human`, `escalation_kind="human_session"`, before changes. State the bound,
+configured cap and reason it cannot be detached. This is not the response to a
+runner-watchdog request: those are rejected as described above.
 
 ## Installed host scope
 
@@ -272,6 +342,8 @@ The following boundaries remain in force even with verified approval:
   procedure above.
 - Do not modify another owner's project or act on a different host/account.
   Route that work to its owner.
+- Reject runner-side long-job monitoring requests untouched as described above;
+  verified approval does not convert them into a monitoring session.
 - Reject PostgreSQL migration execution requests and direct them to the
   database owner as described above.
 - Do not restart the dispatcher controlling this session except through the

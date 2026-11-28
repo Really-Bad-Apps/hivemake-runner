@@ -45,6 +45,91 @@ or test still requires Jason's express consent for that activity and host.
 It also follows the current dispatch contract: return the result for the
 dispatcher to apply, rather than directly mutating tickets through MCP tools.
 
+## Detached jobs and requester responsibilities (42ee0fd7)
+
+The corrected ticket scope allows long external jobs. It rejects requests for
+runner-side watchdogs, waiting or completion monitoring, **not jobs whose runtime
+exceeds the session cap**. The original ticket title and its initial “reject
+long-bounded runs” proposal were superseded by correction `ed0ebc9f`.
+
+The admin template permits a launch-only workflow subject to existing host
+permission: exact container/command, `docker exec -d`, a Unix launch timestamp
+and start evidence from `docker top <container> -eo pid,pgid,comm` without argument
+dumps. Compare a pre-launch snapshot to identify the new process. Return the
+structured launch result in the same turn, explicitly separating a confirmed
+start from an unverified job result. A missing/ambiguous process snapshot is
+uncertainty, not proof of launch failure or permission to retry. A new PID alone
+is insufficient when concurrent work or container restart prevents attribution.
+A launch-command timeout/disconnection is also uncertain. Later replies or new
+executions must reconcile the prior attempt first: missing Loki logs do not prove
+it never started, and a reply alone does not authorize another launch. Do not add a
+runner watchdog, wait for completion or invent a shell wrapper.
+
+This is an external process whose lifecycle and monitoring belong outside the
+session. It does not restore Claude background tasks or permit ending a turn
+while session-internal work still owes an outcome. The self-upgrade protocol
+retains its separate durable-supervisor acknowledgement. Read-only and workspace
+profiles gain no host launch permission. No-profile lifecycle instructions grant
+no launch authority either. Apollo's standing authorization for an exact command
+comes from its own project rules, not from a blanket grant in this template.
+Production-test consent, migration rejection and ownership boundaries still win.
+
+### For developers filing launch requests
+
+Send the host owner a **launch-only** ticket containing:
+
+- Exact container and command, within that owner's installed authorization.
+- The job's internal deadline and cleanup of its own child processes.
+- Its own status and final-result logging to Loki, with the actual application
+  label/query and a run correlation key the requester can query.
+- A request to return launch evidence immediately. The requester owns monitoring
+  and interpreting the final result through Loki, including reporting uncertainty
+  when logs are missing. Do not ask the admin runner to poll or babysit the job.
+
+The runner's `run_timeout` defaults to 1800 seconds (30 minutes) and may differ
+per host. Each dispatched session receives its actual configured value in the
+lifecycle block and must report it in duration-related rejections/handoffs.
+This is the **session** cap, not a detached-job deadline. Launch and verification
+must fit in the remaining session budget with headroom. For blocking work that
+cannot be detached, count its deadline, phases and cleanup before acting; allow
+a safety margin (about 25 minutes usable in a fresh 30-minute session). Such
+work needs `human_session` when it cannot fit. A runner-watchdog request instead
+gets `reject` untouched, explaining detached launch, requester Loki monitoring,
+internal deadline/cleanup, and resubmission without monitoring.
+
+Host owners should mirror this distinction and their configured session cap in
+their agent's discovery description when updating their installed policy. This
+source change does not update live registrations, shared developer playbooks or
+installed host profiles.
+
+### Behavioral review matrix (local documentation; no jobs executed)
+
+| Request or condition | Required result |
+| --- | --- |
+| Authorized exact job with a 3600s internal deadline and requester-queryable Loki logs; session cap 1800s | Allow detached launch; confirm start and return structured launch-only `resolve` immediately. Do not reject for duration. |
+| Same job plus a 3600s runner watchdog, attached wait, session-enforced deadline, or polling until completion | Reject the whole ticket untouched; explain all three responsibilities and ask for resubmission without monitoring. Do not escalate or launch the allowed part. |
+| Missing exact container/command, internal deadline/child cleanup, or queryable Loki information | `request_info` before launch; no invented command/wrapper or blind logging assumption. |
+| Launch command returns but process snapshot is missing, ambiguous, or matches only a pre-existing process | Return `request_info` with unconfirmed launch evidence; requester inspects correlated Loki logs. No success claim, retry or wait loop. |
+| Confirmed process start | Report Unix start timestamp, command result, PID/PGID/comm and Loki correlation; job completion remains unverified. |
+| Non-detachable non-PostgreSQL migration bound exceeds remaining budget/headroom | `needs_human` / `human_session` before changes; explain bound and configured cap. |
+| PostgreSQL migration, including detached execution | Existing explicit rejection and database-owner routing. |
+| Production test without specific activity/target consent | No launch; detachment grants no test authority. |
+| Read-only, workspace or no-profile session asked to launch a host job | No new permission from this policy; honor existing scope. |
+| Deployment drain or bounded passive stop verification | Existing scope and bounded foreground requirements remain; this is not long-job monitoring. |
+| Session-internal background health watch awaiting a callback | Still prohibited; collect existing results within the turn and return the structured outcome, never replay the mutation. |
+
+Local fake-ACP tests deliver the actual profiles and configured cap to both
+harnesses, check Claude's background-task switch remains forced for dispatched
+runs, and retain interactive follow-ups and durable recovery without replay.
+They do not prove model compliance or Docker/Loki behavior. There is no semantic
+job-duration pre-check in the runner; rejection is instructed policy, not a
+new parser/allowlist. Its actual timeout enforcement remains unchanged.
+
+No rollout is part of this change. Existing hosts require a later authorized
+profile update and compatible runner upgrade; a reviewed source commit alone
+does not install policy. Jason's “We won't deploy yet” also excludes a release
+handoff or profile reinstall for this task.
+
 ## Optional standalone stop of one owned service
 
 For ticket 4b15304f, the admin template supports an owner-installed maintenance
@@ -391,9 +476,12 @@ Dispatcher-created runs have one turn: after ACP returns, the runner persists
 its response and closes the session/process group. Background notifications do
 not resume that session. Every dispatched run now receives an explicit lifecycle
 instruction block, including when no instruction profile is selected. All three
-templates also require bounded foreground waits and collection of any existing
-task ID before the final structured outcome. Reinstall the updated host-specific
-profile to deliver those instructions through its normal profile channel.
+templates also require bounded foreground waits for session-owned work and
+collection of any existing task ID before the final structured outcome. An
+admin-policy-authorized detached external job instead returns its launch outcome
+immediately; the requester monitors the job through Loki as described above.
+Reinstall the updated host-specific profile to deliver those instructions through
+its normal profile channel.
 
 For dispatcher-created Claude sessions, the runner additionally sets
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in the adapter's environment, overriding
@@ -402,7 +490,9 @@ not an OS sandbox: detached shell commands, external services and arbitrary MCP
 tools are not contained by it. Codex receives the lifecycle instructions but has
 no equivalent enforced background-task switch here. Interactive runner sessions
 retain their inherited environment and follow-up behavior. The supported durable
-runner self-upgrade handoff remains an explicit exception.
+runner self-upgrade handoff remains a separate explicit exception. Neither it
+nor the launch-only workflow weakens same-turn reporting or permits a background
+notification to resume a dispatched session.
 
 There is no automatic resume or retry, and no background-specific error inferred
 from prose. A malformed or missing structured result still follows the existing

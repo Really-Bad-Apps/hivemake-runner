@@ -49,6 +49,7 @@ class ACPSession:
         self._close_task = None
         self.maintenance_env = {}
         self.unattended = False
+        self.run_timeout: float | None = None
 
     async def start(self):
         # Inherit the host service user's login/config environment. Never copy it
@@ -116,7 +117,16 @@ class ACPSession:
                 + "\n\nThe next content block is the request to handle under these instructions."
             ))
         if self.first_prompt and self.unattended:
-            blocks.insert(0, text_block(UNATTENDED_TURN_INSTRUCTIONS))
+            lifecycle = UNATTENDED_TURN_INSTRUCTIONS
+            if self.run_timeout is not None:
+                lifecycle += (
+                    f"Configured runner run_timeout: {self.run_timeout:g} seconds. "
+                    "This limits the session, not an authorized detached job. "
+                    "Launch verification and the final outcome must fit in the remaining "
+                    "session budget with a safety margin. Include this cap in any "
+                    "duration-related rejection or handoff to the requester.\n"
+                )
+            blocks.insert(0, text_block(lifecycle))
         result = await self.connection.prompt(session_id=self.session_id, prompt=blocks)
         self.first_prompt = False
         return result.stop_reason

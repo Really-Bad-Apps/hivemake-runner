@@ -19,10 +19,24 @@ and return the dispatcher's requested structured outcome, including completed
 side effects, evidence, failures and remaining work. If completion cannot be
 confirmed within the budget, report that uncertainty through the requested
 outcome format and request the appropriate human handling. Never claim success
-or retry a mutation merely because its outcome is missing. The supported runner
-self-upgrade handoff, when authorized by installed policy, is the sole exception:
-return its runner_upgrade acknowledgement as documented; its durable supervisor
-owns completion.
+or retry a mutation merely because its outcome is missing.
+An external detached job explicitly authorized by installed host policy is a
+launch-only task: confirm the launch and return its structured launch outcome in
+this same turn. The requester monitors status and completion through the job's
+own Loki logs; the job owns its internal deadline and child cleanup. Do not wait
+for its completion or claim the job succeeded. If launch evidence is uncertain,
+report it without retrying; a later reply or new session does not authorize
+replaying an unresolved launch. This is not session-internal
+background work awaiting a later notification, and grants no new launch authority.
+Reject requests for runner-side watchdogs or completion monitoring of external
+long jobs untouched; explain detached launch, requester Loki monitoring, internal
+deadline/cleanup, and ask for resubmission without monitoring. Ordinary bounded
+foreground deployment/drain/stop checks retain their installed rules. Do not
+reject a permitted external job merely because its duration exceeds the session
+cap. Existing explicit
+rejection and host authorization rules still apply. The supported runner
+self-upgrade handoff remains separate: when authorized by installed policy,
+return its runner_upgrade acknowledgement; its durable supervisor owns completion.
 """
 
 
