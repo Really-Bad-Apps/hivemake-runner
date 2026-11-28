@@ -384,3 +384,31 @@ remaining installation prerequisites; it is not evidence that they are satisfied
 A profile refresh must preserve unrelated host scope, cloudflared exclusions,
 PostgreSQL migration rejection, secret/data/security rules and production-test
 consent. No commit or deployment authority is granted by this documentation.
+
+## Unattended completion and background work
+
+Dispatcher-created runs have one turn: after ACP returns, the runner persists
+its response and closes the session/process group. Background notifications do
+not resume that session. Every dispatched run now receives an explicit lifecycle
+instruction block, including when no instruction profile is selected. All three
+templates also require bounded foreground waits and collection of any existing
+task ID before the final structured outcome. Reinstall the updated host-specific
+profile to deliver those instructions through its normal profile channel.
+
+For dispatcher-created Claude sessions, the runner additionally sets
+`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` in the adapter's environment, overriding
+an inherited value. The installed Claude SDK recognizes this switch. This is
+not an OS sandbox: detached shell commands, external services and arbitrary MCP
+tools are not contained by it. Codex receives the lifecycle instructions but has
+no equivalent enforced background-task switch here. Interactive runner sessions
+retain their inherited environment and follow-up behavior. The supported durable
+runner self-upgrade handoff remains an explicit exception.
+
+There is no automatic resume or retry, and no background-specific error inferred
+from prose. A malformed or missing structured result still follows the existing
+`invalid_agent_response` dispatcher path. It does not prove that side effects
+failed or never occurred. Inspect the recorded run/session and existing target
+state before considering another execution. Runtime instruction delivery and
+process-environment isolation are covered by credential-free local ACP tests;
+provider/model compliance and production deployment behavior are not tested by
+those fixtures.

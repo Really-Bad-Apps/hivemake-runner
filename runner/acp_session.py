@@ -8,6 +8,8 @@ from contextlib import suppress
 from acp import PROTOCOL_VERSION, Client, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 
+from .instructions import UNATTENDED_TURN_INSTRUCTIONS
+
 
 class Callbacks(Client):
     def __init__(self, emit):
@@ -46,6 +48,7 @@ class ACPSession:
         self.closed = False
         self._close_task = None
         self.maintenance_env = {}
+        self.unattended = False
 
     async def start(self):
         # Inherit the host service user's login/config environment. Never copy it
@@ -55,7 +58,7 @@ class ACPSession:
             cwd=self.agent.workspace,
             env={**{k: v for k, v in os.environ.items()
                     if k not in {"HIVEMAKE_OWNER_API_KEY", "HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET"}
-                    and not k.startswith("LOKI_")}, **self.maintenance_env},
+                    and not k.startswith("LOKI_")}, **self.maintenance_env, **self._unattended_env()},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -88,6 +91,12 @@ class ACPSession:
             await self.close()
             raise
 
+    def _unattended_env(self) -> dict[str, str]:
+        if self.unattended and self.agent.harness == "claude":
+            # Override inherited values only for dispatcher-owned sessions.
+            return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
+        return {}
+
     async def _drain_stderr(self):
         # Agent diagnostics can contain prompts, credentials, and source. Drain
         # without logging; preserve structured ACP updates in the private store.
@@ -106,6 +115,8 @@ class ACPSession:
                 + self.instructions.text
                 + "\n\nThe next content block is the request to handle under these instructions."
             ))
+        if self.first_prompt and self.unattended:
+            blocks.insert(0, text_block(UNATTENDED_TURN_INSTRUCTIONS))
         result = await self.connection.prompt(session_id=self.session_id, prompt=blocks)
         self.first_prompt = False
         return result.stop_reason

@@ -2,14 +2,15 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import yaml
 from tests_helpers import wait_finished
 
 from runner.config import Config
-from runner.instructions import MAX_INSTRUCTION_BYTES
-from runner.manager import RunnerError
+from runner.instructions import MAX_INSTRUCTION_BYTES, UNATTENDED_TURN_INSTRUCTIONS
+from runner.manager import Manager, RunnerError
 
 
 def configure(manager, config, tmp_path, harness="codex"):
@@ -132,3 +133,67 @@ async def test_missing_file_after_discovery_still_prevents_session(manager, conf
     path.unlink()
     with pytest.raises(RunnerError, match="instruction_profile_unreadable"):
         manager.new_session("demo")
+
+
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+@pytest.mark.parametrize("with_profile", [False, True])
+@pytest.mark.parametrize("inherited_background", [None, "0"])
+async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
+    manager: Manager,
+    config: Config,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    harness: str,
+    with_profile: bool,
+    inherited_background: str | None,
+) -> None:
+    if inherited_background is None:
+        monkeypatch.delenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", raising=False)
+    else:
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", inherited_background)
+    profile_text = None
+    if with_profile:
+        profile_text = configure(manager, config, tmp_path, harness).read_text()
+    else:
+        (config.roots[0] / "agent.yaml").write_text(
+            f"version: 1\nid: demo\nharness: {harness}\n"
+        )
+        manager.refresh()
+    execution_id = str(uuid4())
+    dispatched = await manager.dispatch(execution_id, "demo", "inspect_profile")
+    await wait_finished(manager, execution_id)
+    result = manager.get_run(execution_id)
+    assert result["status"] == "completed"
+    seen = json.loads(result["response"].split(": ", 1)[1])
+    assert seen["blocks"][0] == UNATTENDED_TURN_INSTRUCTIONS
+    assert seen["blocks"][-1] == "inspect_profile"
+    assert seen["background_disabled"] == (
+        "1" if harness == "claude" else inherited_background
+    )
+    if with_profile and harness == "claude":
+        assert seen["options"]["systemPrompt"] == {
+            "type": "preset", "preset": "claude_code", "append": profile_text,
+        }
+    else:
+        assert "systemPrompt" not in seen["options"]
+    if with_profile and harness == "codex":
+        assert len(seen["blocks"]) == 3
+        assert profile_text in seen["blocks"][1]
+    else:
+        assert len(seen["blocks"]) == 2
+    assert result["prompt"] == "inspect_profile"
+    assert dispatched["session_id"] not in manager.sessions
+    assert not manager.busy
+    # Recovering the same execution returns its durable result, never replays it.
+    recovered = await manager.dispatch(execution_id, "demo", "inspect_profile")
+    assert recovered == result
+    assert not manager.tasks
+    assert not manager.sessions
+
+    interactive = manager.new_session("demo")
+    run = manager.submit(interactive["id"], "inspect_profile")
+    await wait_finished(manager, run["id"])
+    seen = json.loads(manager.get_run(run["id"])["response"].split(": ", 1)[1])
+    assert UNATTENDED_TURN_INSTRUCTIONS not in seen["blocks"]
+    assert seen["background_disabled"] == inherited_background
+    assert interactive["id"] in manager.sessions

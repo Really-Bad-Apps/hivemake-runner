@@ -271,6 +271,8 @@ class Manager:
                     self.config.startup_timeout,
                     session["instructions"],
                 )
+            if session.get("auto_close"):
+                session["runtime"].unattended = True
             if session.get("auto_close") and self.config.self_upgrade:
                 session["runtime"].maintenance_env = {
                     "HIVEMAKE_RUN_ID": run["id"],

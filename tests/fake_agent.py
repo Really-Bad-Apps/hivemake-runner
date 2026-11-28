@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -39,6 +40,7 @@ class Echo(Agent):
         if text == "inspect_profile":
             text = json.dumps({
                 "options": self.session_options,
+                "background_disabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"),
                 "blocks": [block.text for block in prompt],
             })
         if text == "crash":
