@@ -135,13 +135,26 @@ Do not overwrite an existing profile or switch a reference without reviewing it.
    one old completion log alone does not prove there is no queued/starting run.
    Do not restart a daemon that owns your current session. If idle state cannot
    be established, stop and ask the operator rather than interrupting work.
-6. Restart the idle runner so it loads the new mapping. For a user unit, as its
-   owning OS user:
+6. Restart the idle runner so it loads the new mapping. As its owning OS user,
+   choose the command for the installed service. On Linux:
 
    ```bash
    systemctl --user restart hivemake-runner.service
    systemctl --user status hivemake-runner.service --no-pager --full
    ```
+
+   On macOS with the [LaunchAgent installation](INSTALL.md#macos-launchd-user-agent):
+
+   ```bash
+   launchctl kickstart -k "gui/$(id -u)/ai.hivemake.runner"
+   launchctl print "gui/$(id -u)/ai.hivemake.runner"
+   tail -n 80 "$HOME/Library/Logs/hivemake-runner/runner.log"
+   ```
+
+   This requires a loaded job in that user's GUI session. `kickstart -k` kills
+   the current process, so the idle-window requirement above is essential.
+   If unloaded, use the installation guide's bootstrap command instead.
+   YAML-only changes do not require unloading/reloading the plist.
 
    Confirm it stayed running and registered. There is no `daemon-reload` needed
    for runner YAML alone; that is for changes to the systemd unit itself.
@@ -242,8 +255,11 @@ references it; do not delete a shared profile still used by other projects.
 ### Ticket-authorized runner maintenance
 
 The admin template includes a narrow self-upgrade exception when the host has
-installed the [safe upgrade workflow](SELF_UPGRADE.md). A ticket grants the
-requested operation within that installed policy; it does not require another
+installed the [safe upgrade workflow](SELF_UPGRADE.md) on Linux/systemd.
+The current handoff does not support macOS/launchd; use a separate authorized
+admin session and the installation guide's manual idle-window procedure there.
+On a configured Linux host, a ticket grants the requested operation within that
+installed policy; it does not require another
 human session for every upgrade. The read-only template grants no such exception.
 Existing hosts need a one-time profile/policy bootstrap before using the handoff.
 

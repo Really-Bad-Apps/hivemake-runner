@@ -1,8 +1,14 @@
 # Install a HiveMake runner for an OS user
 
-Reusable Linux installation guide for humans and host-owning agents. Validated
-on Vulcan as `foo` on 2026-10-29. Run commands in Bash as the account that will
-execute agents. Lingering and optional administrator journal access use sudo;
+Reusable Linux/systemd and macOS/launchd installation guide for humans and
+host-owning agents. Linux was validated on Vulcan as `foo` on 2026-10-29. The
+macOS path is based on the Helios Apple Silicon installation reported in ticket
+`092ec17f-82f3-4110-805c-990361af44f9` on 2026-11-19; acceptance ticket
+`38ab4970-dde6-4a88-a205-7c2bf4a50db2` confirmed only `whoami`/`hostname`.
+Run commands in **Bash** as the account that will execute agents. On macOS,
+start `/bin/bash` before step 1 and keep that session open: the credential prompt
+uses Bash `read -rsp`, which fails in the default zsh shell. Linux lingering
+and optional administrator journal access use sudo;
 missing OS prerequisites or network restrictions go through the host owner.
 Run each command in order and stop on any error. This is a runbook, not an
 unattended script; resolve placeholders and inspect existing installations first.
@@ -85,11 +91,15 @@ node --version
 tailscale ip -4
 ```
 
-Requirements: Linux with systemd user services, Git access to the runner repo,
+Requirements: Linux with systemd user services or macOS with a GUI login
+session for the LaunchAgent below, Git access to the runner repo,
 Node **22 or newer**, npm, Tailscale, and provider authentication for this account.
 Missing `codex` is not a blocker for a Claude-only setup. Installing adapters
 does not authenticate either provider. Have the host owner install missing OS
 prerequisites through its normal process.
+
+On macOS, Tailscale may be on PATH through Homebrew; for the app distribution,
+use `/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4` if needed.
 
 Choose values below. Replace the example workspace, agent identity, display
 name and Tailscale IP. Keep this Bash session open: subsequent commands use
@@ -114,10 +124,15 @@ export HM_RUNNER_REV='6ae5d1bd5693f176558af6dbfb2c2aa49450e330'
 Inspect the selected port before continuing:
 
 ```bash
-ss -ltn "sport = :$HM_RUNNER_PORT"
+if [ "$(uname -s)" = Darwin ]; then
+  lsof -nP -iTCP:"$HM_RUNNER_PORT" -sTCP:LISTEN
+else
+  ss -ltn "sport = :$HM_RUNNER_PORT"
+fi
 ```
 
-No listener row should appear. If occupied, choose another port and arrange
+No listener row should appear (`lsof` normally exits 1 when none match).
+If occupied, choose another port and arrange
 access from the HiveMake dispatch host through the host/network owner. Do not
 stop an existing runner to free its port. This guide assumes a **fresh install**;
 if the checkout, configuration or service already exists, inspect it first and
@@ -132,19 +147,20 @@ If `uv` is absent, install it for this account without sudo. This uses Astral's
 curl -LsSf https://astral.sh/uv/0.13.6/install.sh | sh
 ```
 
-The commands below assume uv is at `$HOME/.local/bin/uv`, the default used in
-the validated installation. Adjust that path if your existing installation is
-elsewhere. Never install runner packages into system Python.
+Resolve uv from PATH, including an existing Homebrew install (commonly
+`/opt/homebrew/bin/uv` on Apple Silicon). After the standalone install, add
+`$HOME/.local/bin` to PATH if needed. Confirm `command -v uv` succeeds before
+continuing. Never install runner packages into system Python.
 
 ```bash
 git clone https://github.com/Really-Bad-Apps/hivemake-runner.git "$HM_RUNNER_ROOT"
 git -C "$HM_RUNNER_ROOT" checkout --detach "$HM_RUNNER_REV"
-"$HOME/.local/bin/uv" venv --python 3.13 "$HM_RUNNER_ROOT/.venv"
+"$(command -v uv)" venv --python 3.13 "$HM_RUNNER_ROOT/.venv"
 hm_dependency_options=()
 if [ -f "$HM_RUNNER_ROOT/git-overrides.txt" ]; then
   hm_dependency_options=(--override "$HM_RUNNER_ROOT/git-overrides.txt")
 fi
-"$HOME/.local/bin/uv" pip install --python "$HM_RUNNER_ROOT/.venv/bin/python" "${hm_dependency_options[@]}" -r "$HM_RUNNER_ROOT/requirements.txt"
+"$(command -v uv)" pip install --python "$HM_RUNNER_ROOT/.venv/bin/python" "${hm_dependency_options[@]}" -r "$HM_RUNNER_ROOT/requirements.txt"
 npm ci --prefix "$HM_RUNNER_ROOT/adapters" --ignore-scripts
 ```
 
@@ -164,7 +180,7 @@ Do not create a new empty directory merely to give the runner a discovery root.
 The directory must already exist and must not be a symlink.
 
 ```bash
-install -d -m 700 "$HM_RUNNER_CONFIG" "$HM_RUNNER_STATE" "$HOME/.config/systemd/user"
+install -d -m 700 "$HM_RUNNER_CONFIG" "$HM_RUNNER_STATE"
 ```
 
 Create the marker and configuration. This command validates the selected
@@ -313,7 +329,8 @@ Check this account's provider authentication without launching a model prompt:
 claude auth status
 ```
 
-**Systemd does not source `.bashrc` or inherit your interactive shell's token.**
+**Neither systemd nor launchd sources shell startup files or inherits your
+interactive shell's token.** This includes `.zshrc` and `.zsh_secrets` on macOS.
 On Vulcan, this reported `loggedIn: true` with `authMethod: oauth_token`, but the
 runner still failed with `RequestError` because the token existed only in the
 shell. Check presence without printing it:
@@ -340,9 +357,13 @@ shell tracing disabled. Confirm `runner.env` is the private file just created:
 )
 ```
 
-These are raw keys/tokens, without a `Bearer ` prefix. `runner.env` is a systemd
-environment file, not a shell script: no `export`, shell substitutions, or
-references to variables in `.bashrc`. Do not copy all shell variables into it.
+These are raw keys/tokens, without a `Bearer ` prefix. Use the common subset
+accepted by systemd and the macOS wrapper: one unquoted `KEY=VALUE` per line,
+no whitespace around `=`, no multiline values, no `export`, shell substitutions,
+or variable references. Blank lines and comments starting with `#` are allowed.
+The macOS wrapper keeps everything after the first `=` literally (including
+quotes, dollar signs and backslashes); it does not implement systemd quoting.
+Do not source this file as shell code or copy all shell variables into it.
 For a stored provider login, authenticate as this OS user and keep its HOME
 correct in the service. Do not copy another user's credential files. Token
 rotation requires updating the private environment file and restarting during
@@ -381,7 +402,8 @@ an existing daemon. `DEBUG_LOCAL=true` (the default) means console-only logging.
 Missing Loki settings with `DEBUG_LOCAL=false` fail startup; an unreachable Loki
 at startup causes a visible console-only fallback until restart. Inspect ordinary
 startup records in Loki after rollout; do not send a synthetic test without
-specific consent. Journals remain available even when remote logging is enabled.
+specific consent. Local service output remains available in the Linux journal
+or macOS log file even when remote logging is enabled.
 
 ## 5. Check the project's MCP configuration
 
@@ -411,12 +433,18 @@ If the old agent used a five-minute cron poller, coordinate its retirement with
 the host owner before autonomous binding; back up and disable only that job,
 under its actual OS user. Do not remove unrelated cron entries.
 
-## 6. Install a persistent systemd user service
+## 6. Install the service
+
+Choose exactly one platform path. Both start the same daemon with the
+configuration, identity and credentials prepared above.
+
+### Linux: persistent systemd user service
 
 Enable lingering so the account's user services can start at boot and survive
 logout. This changes the named account's service lifecycle, not its privileges.
 
 ```bash
+install -d -m 700 "$HOME/.config/systemd/user"
 sudo loginctl enable-linger "$(id -un)"
 loginctl show-user "$(id -un)" -p Linger
 ```
@@ -477,6 +505,126 @@ Expect `active (running)` and a `runner_ready` message with a runner UUID,
 display name and discovered-agent count. Record the UUID; do not invent or
 reuse one. If count is unexpected, inspect discovery before binding agents.
 
+### macOS: launchd user agent
+
+This LaunchAgent runs in `gui/<uid>` and requires that OS user's GUI login
+session. It starts again at login, **not before login after a reboot**, and
+stops at logout. There is no direct equivalent of Linux lingering. Do not enable
+auto-login to work around this (FileVault can also prevent it). A boot-time
+alternative is a root-owned `/Library/LaunchDaemons` plist with `UserName` set
+to the execution account; that needs a separate host-owner setup and was not
+validated on Helios. Do not run the runner as root. See Apple's
+[launchd lifecycle guide](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+for the distinction between user agents and system daemons.
+
+launchd has no `EnvironmentFile`. Create a private Bash wrapper that reads the
+literal assignments from step 4, then execs the daemon. This recipe uses Bash
+in place of the Helios ticket's zsh wrapper and rejects lines missing `=`; it
+does not load interactive shell files. The adapted wrapper and plist generator
+have been checked locally on Linux, not run on macOS. The wrapper, plist and logs stay outside the checkout for upgrades.
+
+```bash
+(
+  set -eu
+  umask 077
+  set -C
+  cat > "$HM_RUNNER_CONFIG/start-runner.sh" <<'SH'
+#!/bin/bash
+set -eu
+umask 077
+runner_root=$1
+runner_config=$2
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  key="${line%%=*}"
+  if [[ "$line" != *=* || ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf 'runner.env: invalid assignment\n' >&2
+    exit 78
+  fi
+  export "$key=${line#*=}"
+done < "$runner_config/runner.env"
+cd "$runner_root"
+exec "$runner_root/.venv/bin/python" -m runner.daemon --config "$runner_config/runner.yaml"
+SH
+  chmod 700 "$HM_RUNNER_CONFIG/start-runner.sh"
+)
+```
+
+Generate the plist using the runner venv, so paths are absolute and XML-escaped,
+including paths containing spaces or `&`. Inspect existing files first; this
+refuses to overwrite the plist. PATH includes Homebrew for Apple Silicon and
+Intel Macs. If Node/provider tools use another directory (such as nvm), add the
+actual directory to `service_path` before generation; launchd does not initialize
+shell managers. Do not put credentials in the plist.
+
+```bash
+"$HM_RUNNER_ROOT/.venv/bin/python" <<'PY'
+import os
+import plistlib
+from pathlib import Path
+
+os.umask(0o077)
+home = Path.home()
+root = Path(os.environ['HM_RUNNER_ROOT'])
+config = Path(os.environ['HM_RUNNER_CONFIG'])
+for path in (root, config):
+    assert path.is_absolute(), 'Installation paths must be absolute'
+launch_agents = home / 'Library/LaunchAgents'
+logs = home / 'Library/Logs/hivemake-runner'
+launch_agents.mkdir(parents=True, exist_ok=True)
+logs.mkdir(parents=True, exist_ok=True, mode=0o700)
+service_path = ':'.join([
+    str(root / 'adapters/node_modules/.bin'), str(home / '.npm-global/bin'),
+    str(home / '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin',
+    '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+])
+plist = {
+    'Label': 'ai.hivemake.runner',
+    'ProgramArguments': ['/bin/bash', str(config / 'start-runner.sh'), str(root), str(config)],
+    'WorkingDirectory': str(root),
+    'EnvironmentVariables': {'HOME': str(home), 'PATH': service_path},
+    'Umask': 63,
+    'RunAtLoad': True,
+    'KeepAlive': {'SuccessfulExit': False},
+    'ThrottleInterval': 10,
+    'ExitTimeOut': 30,
+    'ProcessType': 'Standard',
+    'StandardOutPath': str(logs / 'runner.log'),
+    'StandardErrorPath': str(logs / 'runner.log'),
+}
+with (launch_agents / 'ai.hivemake.runner.plist').open('xb') as output:
+    plistlib.dump(plist, output)
+PY
+plutil -lint "$HOME/Library/LaunchAgents/ai.hivemake.runner.plist"
+```
+
+`Umask: 63` is octal 0077. The job starts on load and restarts after unsuccessful
+exit, with a 10-second throttle. Before loading, apply the same tailnet access,
+private credential and dispatch/binding checks as on Linux. From the target
+user's GUI session, without sudo:
+
+```bash
+launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ai.hivemake.runner.plist"
+launchctl print "gui/$(id -u)/ai.hivemake.runner"
+tail -n 80 "$HOME/Library/Logs/hivemake-runner/runner.log"
+```
+
+Check `state = running`, the PID, and `runner_ready` with the expected inventory;
+then verify registration in step 7. `launchctl print` also shows run/exit state.
+If bootstrap fails, inspect the domain, plist and log before retrying; an already
+loaded job must not be bootstrapped again. The file log is not automatically
+rotated by this recipe; arrange retention through the host owner.
+
+| Operation (after coordinating an idle window) | macOS command |
+| --- | --- |
+| Restart a loaded job after YAML/environment changes | `launchctl kickstart -k "gui/$(id -u)/ai.hivemake.runner"` |
+| Stop and unload | `launchctl bootout "gui/$(id -u)/ai.hivemake.runner"` |
+| Start again after unload | `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ai.hivemake.runner.plist"` |
+| Reload a changed plist | Boot out, lint, then bootstrap again |
+
+`kickstart -k` kills the running instance; never use it with active work or from
+that runner's own session. Unloading leaves the plist installed for next login.
+
 ## 7. Register, bind and authorize acceptance
 
 In HiveMake's runner list, confirm this account's display name is **online** and
@@ -526,7 +674,8 @@ requires the service environment above to enable Loki. Adapter stderr remains
 intentionally discarded, and error
 messages are reduced to codes/types to avoid leaking provider credentials.
 
-Start with:
+On macOS, use `launchctl print "gui/$(id -u)/ai.hivemake.runner"` and
+`tail -n 80 "$HOME/Library/Logs/hivemake-runner/runner.log"`. For Linux, start with:
 
 ```bash
 systemctl --user status hivemake-runner.service --no-pager --full
@@ -574,7 +723,7 @@ Do not paste whole transcripts, `runner.env`, provider credential files or
 | Online but dispatch cannot reach runner | Correct Tailscale IP/port and narrowly scoped inbound access from the dispatch host. Registration alone does not prove inbound reachability. |
 | Agent missing/unavailable | Marker schema, absolute root, symlinks, duplicate IDs, adapter executable, instruction-profile errors; allow discovery refresh time. |
 | Wrong OS user | Service ownership, HOME and selected runner binding. Changing workspace does not switch users. |
-| Dies after logout / absent after boot | Linger enabled and user unit enabled. Confirm the selected Tailscale address is available. |
+| Dies after logout / absent after boot | Linux: linger and user unit enabled. macOS: GUI login session required; no startup before login. Confirm the selected Tailscale address is available. |
 | `Address already in use` or lock failure | Another instance owns the port/state/socket. Allocate separate paths/port; do not delete its lock/state. |
 
 ## 9. Upgrade and stop safely
@@ -589,7 +738,11 @@ contain secrets and transcripts; never publish them.
 After confirming an idle window:
 
 ```bash
-systemctl --user stop hivemake-runner.service
+if [ "$(uname -s)" = Darwin ]; then
+  launchctl bootout "gui/$(id -u)/ai.hivemake.runner"
+else
+  systemctl --user stop hivemake-runner.service
+fi
 git -C "$HM_RUNNER_ROOT" status --short
 ```
 
@@ -603,19 +756,30 @@ hm_dependency_options=()
 if [ -f "$HM_RUNNER_ROOT/git-overrides.txt" ]; then
   hm_dependency_options=(--override "$HM_RUNNER_ROOT/git-overrides.txt")
 fi
-"$HOME/.local/bin/uv" pip install --python "$HM_RUNNER_ROOT/.venv/bin/python" "${hm_dependency_options[@]}" -r "$HM_RUNNER_ROOT/requirements.txt"
+"$(command -v uv)" pip install --python "$HM_RUNNER_ROOT/.venv/bin/python" "${hm_dependency_options[@]}" -r "$HM_RUNNER_ROOT/requirements.txt"
 npm ci --prefix "$HM_RUNNER_ROOT/adapters" --ignore-scripts
-systemctl --user start hivemake-runner.service
-systemctl --user status hivemake-runner.service --no-pager --full
+if [ "$(uname -s)" = Darwin ]; then
+  launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/ai.hivemake.runner.plist"
+  launchctl print "gui/$(id -u)/ai.hivemake.runner"
+  tail -n 80 "$HOME/Library/Logs/hivemake-runner/runner.log"
+else
+  systemctl --user start hivemake-runner.service
+  systemctl --user status hivemake-runner.service --no-pager --full
+fi
 ```
 
-Run `systemctl --user daemon-reload` first if the unit changed. Restore intended
+On Linux, run `systemctl --user daemon-reload` first if the unit changed.
+On macOS, lint an edited plist before bootstrap; the wrapper/plist must still
+point to the intended checkout and configuration. Restore intended
 autonomy only when ready for real work. Rollback also requires a coordinated
 idle window and a compatible prior revision/state format; do not blindly
 overwrite newer durable state with an old backup.
 
 To retire an instance, first disable dispatch/remove its bindings and finish
-active work, then `systemctl --user disable --now hivemake-runner.service`.
+active work, then on Linux use
+`systemctl --user disable --now hivemake-runner.service`.
+On macOS, boot out the job and remove only its `ai.hivemake.runner.plist` after
+confirming it is unloaded, so it will not return at next login.
 Retain private state/backups according to the owner's policy. Do not disable
 lingering globally if other user services rely on it.
 
@@ -626,9 +790,10 @@ Return this information to the operator, **without secrets**:
 - Host, OS user, workspace(s), local agent ID(s), harness.
 - Runner revision, provider/adapter versions, dependency audit date/result.
 - Runner UUID and display name; Tailscale IP/port and access restriction owner.
-- Install/config/state/socket paths; unit name; enabled/active/linger status.
+- Install/config/state/socket paths; unit or launchd label; service status and
+  Linux linger/macOS GUI-session status.
 - Owner-key label only; provider authentication method and whether its required
-  environment was explicitly supplied to systemd.
+  environment was explicitly supplied to the service.
 - HiveMake agent binding, intended autonomy, and old-poller disposition.
 - MCP endpoint and whether actual worker tool access was tested.
 - Logging mode, hostname-derived application label and passive startup-log
@@ -638,6 +803,11 @@ Return this information to the operator, **without secrets**:
 Do not report “fully tested” based on registration or adapter discovery alone.
 
 ## Optional unattended runner upgrades
+
+**Linux/systemd only.** The current implementation calls `systemctl` and
+`systemd-run` and verifies the user unit MainPID/EnvironmentFile. It does not
+support launchd. On macOS omit `self_upgrade` from runner.yaml and use the
+manual idle-window procedure above from a separate authorized session.
 
 Install the [safe self-upgrade workflow](SELF_UPGRADE.md) and merge the admin
 profile's upgrade exception if this account's admin agent should handle runner

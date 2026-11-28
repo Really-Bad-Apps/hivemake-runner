@@ -5,6 +5,11 @@ for the same permission again. Read-only workers cannot. The restart runs in an
 independent user-systemd job, outside the daemon/worker cgroup. The ticket stays
 pending until the new runner is verified; staging files is not completion.
 
+**Platform scope: Linux/systemd only.** The implementation calls `systemctl`
+and `systemd-run` and validates the named user unit. macOS/launchd installations
+must omit `self_upgrade` and use the [manual upgrade procedure](INSTALL.md#9-upgrade-and-stop-safely)
+from a separate authorized session. A launchd label cannot replace `service`.
+
 ## One-time host setup
 
 Existing installations need this release and the updated, host-customized
