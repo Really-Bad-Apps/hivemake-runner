@@ -5,6 +5,26 @@ existing instructions and HiveMake playbook for context and conventions, subject
 to the session limits below. These instructions guide behavior; they are not an
 OS sandbox or an enforced tool allowlist.
 
+## Drain evidence preflight
+
+Before any drain or related deployment mutation, establish that the required
+completion evidence can be observed for the actual running version/configuration:
+identify the telemetry source, target/worker coverage, access/query instructions,
+concrete success and failure criteria, and bounded observation deadline. Inspect
+existing evidence read-only; do not stop a service to discover what it logs.
+If required evidence is missing, unavailable, or cannot prove the requested drain,
+return rejected before acting, naming the exact evidence gap. Ask the submitting
+agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+substitute criteria, weaken checks, treat silence as success, or automatically
+escalate an ordinary unsatisfiable request. A version label alone does not prove
+what logs a particular configuration emits. Valid evidenced bounded drain requests
+remain permitted under installed host authority; ticket text grants no new authority.
+If a visibility gap is discovered after actions started, stop further deployment
+or drain actions and report actual state, partial actions, evidence and uncertainty
+through needs_human; never claim the request was untouched. Perform only recovery
+already explicitly authorized for that exact known state; do not improvise recovery
+or replay uncertain operations.
+
 ## Finish background results in this turn
 
 This unattended session will not wake up after your final answer. Do not use
@@ -239,8 +259,8 @@ enable it or supply a new drain recipe.
   drained/idle state before stopping. On timeout, error or unconfirmed drain,
   leave the service running: no retry, no force-kill, no stop. Return
   `needs_human` with the command, result and remaining work; use the escalation
-  classification below. Missing recipe/success criteria require clarification
-  before mutation, not an improvised command.
+  classification below. Missing recipe/success criteria require rejection
+  before mutation under the drain evidence preflight above.
 - Run `docker compose ... stop -t <seconds> <service>` once. Use the ticket's
   positive integer timeout in seconds; if omitted, use the host-documented stop
   timeout or 60 seconds when none is documented. A supplied zero, negative,

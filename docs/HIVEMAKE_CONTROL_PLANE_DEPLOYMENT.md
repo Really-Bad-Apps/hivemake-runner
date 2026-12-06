@@ -53,6 +53,8 @@ runner self-upgrade or create a detached shell/systemd job for this operation.
 
 ## Mandatory preflight (before service changes; shutdown gates follow below)
 
+0. Apply the drain evidence preflight below before any service change, including
+   coordination-service stops.
 1. Read current ticket/corrections through the normal read path and inspect Loki
    first. Reject a migration-execution ticket in full. Confirm exact scope, installed
    exception, host/account/compose identity and procedure revision. Verify deployed
@@ -95,6 +97,33 @@ runner self-upgrade or create a detached shell/systemd job for this operation.
    PLUS the full remaining recovery path. A 600-second Celery stop is not a license
    to spend the entire budget draining. If the bound cannot fit, use a separate
    human session; never silently raise limits or rely on an unbounded shell trap.
+
+## Drain evidence preflight
+
+Before any drain or related deployment mutation, establish that the required
+completion evidence can be observed for the actual running version/configuration:
+identify the telemetry source, target/worker coverage, access/query instructions,
+concrete success and failure criteria, and bounded observation deadline. Inspect
+existing evidence read-only; do not stop a service to discover what it logs.
+If required evidence is missing, unavailable, or cannot prove the requested drain,
+return rejected before acting, naming the exact evidence gap. Ask the submitting
+agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+substitute criteria, weaken checks, treat silence as success, or automatically
+escalate an ordinary unsatisfiable request. A version label alone does not prove
+what logs a particular configuration emits. Valid evidenced bounded drain requests
+remain permitted under installed host authority; ticket text grants no new authority.
+If a visibility gap is discovered after actions started, stop further deployment
+or drain actions and report actual state, partial actions, evidence and uncertainty
+through needs_human; never claim the request was untouched. Perform only recovery
+already explicitly authorized for that exact known state; do not improvise recovery
+or replay uncertain operations.
+
+For example, reject a recipe requiring per-worker exit lines when the deployed
+configuration does not emit them. Neither clean master exit, elapsed time inside
+grace, nor absence of error logs substitutes for required worker/request completion
+evidence. A requester may supply documented Loki completion events with coverage
+and failure criteria; verify their availability for the old running pools before
+acting. Completion events themselves are evaluated during the bounded drain.
 
 ## Admission and drain sequence
 

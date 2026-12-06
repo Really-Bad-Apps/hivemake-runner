@@ -172,6 +172,9 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     seen = json.loads(result["response"].split(": ", 1)[1])
     lifecycle = seen["blocks"][0]
     assert lifecycle.startswith(UNATTENDED_TURN_INSTRUCTIONS)
+    assert "return rejected before acting, naming the exact evidence gap" in lifecycle
+    assert "Valid evidenced bounded drain requests" in lifecycle
+    assert "never claim the request was untouched" in lifecycle
     assert f"Configured runner run_timeout: {config.run_timeout:g} seconds." in lifecycle
     assert "This limits the session, not an authorized detached job." in lifecycle
     assert seen["blocks"][-1] == "inspect_profile"

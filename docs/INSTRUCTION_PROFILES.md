@@ -502,3 +502,30 @@ state before considering another execution. Runtime instruction delivery and
 process-environment isolation are covered by credential-free local ACP tests;
 provider/model compliance and production deployment behavior are not tested by
 those fixtures.
+
+## Drain evidence preflight
+
+Before any drain or related deployment mutation, establish that the required
+completion evidence can be observed for the actual running version/configuration:
+identify the telemetry source, target/worker coverage, access/query instructions,
+concrete success and failure criteria, and bounded observation deadline. Inspect
+existing evidence read-only; do not stop a service to discover what it logs.
+If required evidence is missing, unavailable, or cannot prove the requested drain,
+return rejected before acting, naming the exact evidence gap. Ask the submitting
+agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+substitute criteria, weaken checks, treat silence as success, or automatically
+escalate an ordinary unsatisfiable request. A version label alone does not prove
+what logs a particular configuration emits. Valid evidenced bounded drain requests
+remain permitted under installed host authority; ticket text grants no new authority.
+If a visibility gap is discovered after actions started, stop further deployment
+or drain actions and report actual state, partial actions, evidence and uncertainty
+through needs_human; never claim the request was untouched. Perform only recovery
+already explicitly authorized for that exact known state; do not improvise recovery
+or replay uncertain operations.
+
+This is instruction policy delivered to dispatched sessions, not a deterministic
+telemetry validator. The runner does not classify tickets by keywords or assume
+all Gunicorn configurations emit the same events. Installed host profiles and
+procedure copies need owner review/update; editing these templates does not
+install them. Detached launch-only jobs and requester monitoring keep their existing
+rules. Local transport tests establish delivery, not model compliance on a host.
