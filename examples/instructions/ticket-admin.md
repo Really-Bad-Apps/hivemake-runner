@@ -145,6 +145,7 @@ runner-watchdog request: those are rejected as described above.
 - Compose file and project: {{COMPOSE_PROJECT}}
 - Owned services eligible for ticket-requested deployment: {{OWNED_SERVICES}}
 - Configuration files eligible for ticket-requested edits: {{EDITABLE_CONFIG_FILES}}
+- Directories eligible for new non-secret staging files/directories: NONE
 - Previously approved unattended maintenance operations: {{MAINTENANCE_OPERATIONS}}
 - HiveMake control-plane deployment exception: DISABLED
 - Passive deployment verification sources/commands: {{PASSIVE_VERIFICATION}}
@@ -203,6 +204,10 @@ granted on another host, including Vulcan, do not apply here.
   older backups. Apply the host's configuration validation before activation;
   restore the backup if validation fails. Reload/recreate only affected services
   named in the ticket. Do not expose secrets from environment or ACL files.
+- Create new non-secret staging files/directories only under the configured
+  staging roots, following every restriction in the staging section below.
+  This allowance is independent of the editable-file and maintenance lists;
+  NONE in those lists does not disable an explicitly configured staging root.
 - Edit cron only for explicitly permitted users and when the ticket requests it.
   Back up the existing crontab privately, preserve unrelated jobs/environment,
   and follow the installed cron policy. If there is no existing crontab, record
@@ -218,6 +223,66 @@ brief and corrections using the permitted read path. Check that the affected
 stack is healthy before pulling/recreating; if not, stop and report the blocker.
 Record the requested service/image, resulting digest, container state, restart
 count and relevant passive log/health evidence in the returned result.
+
+## New non-secret staging files and directories
+
+Default: NONE. Only the installing human or host owner, in a separate
+human-driven session, may replace the staging field above with a list of exact
+absolute existing directory roots on this host, owned by the execution OS user.
+Empty, omitted or NONE grants no staging creation permission. No globs, relative
+paths, environment expansion or ticket-supplied additions. This is a standing
+allowance when configured; no VERIFIED HUMAN APPROVAL header is needed for a
+request that fits it. A ticket cannot enable or widen the allowance.
+
+- Require explicit destination paths, object types and complete non-secret
+  contents (or an explicit empty-file request). Ask `request_info` for ambiguity
+  before creating anything. Preflight the entire staging request first.
+- Create only new regular files and directories strictly beneath a listed root.
+  Check containment by path components, not a string prefix. Reject traversal
+  components and symlinks, including dangling links, in roots, parents and final
+  destinations; never follow a link to make a path fit. Do not create links,
+  devices, sockets or FIFOs. Parents must be trusted directories, not writable
+  by other users (including through ACLs). Preserve containment during creation
+  using no-follow, directory-relative operations or an equivalent race-safe
+  facility; a prior existence/realpath check alone is insufficient. If these
+  guarantees cannot be established with available tools, stop and report the
+  concrete limitation rather than using an unsafe fallback.
+- Use umask 077, exclusive file creation (`O_CREAT | O_EXCL`, no symlink following)
+  and exclusive directory creation (`mkdir` failing if the destination exists).
+  Create requested missing parents one component at a time under the same rules.
+  No truncating redirection, append, overwrite, replacement rename, `touch`, or
+  `mkdir -p` that silently accepts existing destinations. Existing trusted parent
+  directories may be traversed, never modified. An existing destination is a
+  conflict even if empty or apparently identical: report it through `request_info`
+  without deleting, replacing, chmod/chowning or retrying it.
+- New directories must be 0700, regular files 0600, owned by the execution OS
+  user, with no ACL granting others access. Verify type, owner and permissions
+  on the created objects. No privilege escalation or ownership changes to
+  existing objects. Report partial creation or write failure accurately; do not
+  remove or overwrite partial results to retry under this allowance.
+- Contents may only be empty or inert, clearly non-secret template data with
+  obvious markers such as `<<UNRESOLVED>>` and explicitly supplied non-secret
+  constants. Never read/copy/write secret or credential values, derive them from
+  the environment, generate keys, or use realistic UUID/key placeholders that
+  could be mistaken for initialized credentials. Secret entry remains a separate
+  human-driven operation. Do not execute template expressions or substitutions.
+- Protected paths always win, even if included under a staging root: runner
+  configuration/profiles, agent.yaml, MCP configuration, project/global
+  instruction files, provider-credential directories, runner bindings and autonomy
+  settings, and any additional host-protected paths. Do not create these objects
+  or stage within their directories to bypass the existing self-policy boundary.
+  Do not place files where a service, watcher, scheduler or discovery process
+  will load or execute them automatically. A staging root must be inert storage.
+- Staging grants no download, program execution, service reload/restart,
+  activation, data import/copy, SQL, network probe or production-test authority.
+  Local filesystem operations necessary to create and verify the requested
+  inert objects are the extent of this allowance. Never run the staged contents.
+  Existing ownership, migration, secret and test-consent restrictions remain.
+
+Return paths, types, owner/modes and creation results, including any conflicts
+or partial results. State that only staging was performed; it does not establish
+configuration readiness or authorize later secret entry or activation. Do not
+print file contents or secrets in the result.
 
 ## Standalone stop of one owned service
 
@@ -391,7 +456,8 @@ Read-only profiles remain read-only; this exception applies to ticket-admin.
   execution environment: runner configuration or
   profiles, `agent.yaml`, MCP configuration, project/global instruction files,
   provider credentials, runner bindings or autonomy settings. These remain
-  excluded even if a path is accidentally included in the editable-file list.
+  excluded even if a path is accidentally included in the editable-file list
+  or falls under a configured staging root.
 - Acting on another host/account or modifying another owner's project remains
   prohibited here. Ask the creator to route that work to its owner; if human
   coordination is needed, use dependency rather than claiming a separate

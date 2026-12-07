@@ -45,6 +45,67 @@ or test still requires Jason's express consent for that activity and host.
 It also follows the current dispatch contract: return the result for the
 dispatcher to apply, rather than directly mutating tickets through MCP tools.
 
+## Non-secret staging creation (33c8ce30)
+
+The admin template's **Directories eligible for new non-secret staging
+files/directories** field defaults literally to **NONE**. It is an optional
+owner-configured scope field, not a new double-braced placeholder, runner.yaml
+setting or runtime permission checker. Empty/omitted also means disabled.
+Existing placeholder replacement workflows need no new variable; the owner must
+review this field explicitly when enabling it. Old installed profiles gain no
+permission from a binary upgrade or this repository change.
+
+In a separate human-driven installation session, the owner may replace NONE
+with exact absolute existing directory roots owned by the execution OS user.
+Choose dedicated inert staging storage, with trusted parent paths and no access
+for other users to replace path components. Never list protected configuration,
+credential or auto-loaded/watched directories. Ticket text cannot add roots.
+An enabled root grants the narrow staging allowance without a verified approval
+header, even when maintenance operations and editable configuration files are
+NONE. All other authority and existing host restrictions remain unchanged.
+
+The template requires a complete path/type/content request and whole-request
+preflight. Only new regular files (0600) and directories (0700), owned by the
+execution user, may be created strictly below a listed root. Files use exclusive
+creation, directories fail on existing destinations. Missing requested parents
+are created individually; existing trusted parents are traversed without edits.
+Reject traversal and symlinks (including dangling ones) in every component;
+use race-safe no-follow directory-relative operations or an equivalent facility.
+A realpath/existence check followed by an ordinary write is insufficient. No
+overwrite, append, replacement, link/special-file creation, existing-object
+chmod/chown, permissive ACL or elevated privilege is allowed. Unavailable safe
+primitives are a concrete capability blocker, not permission to fall back.
+
+Contents are empty or inert non-secret templates: obvious `<<UNRESOLVED>>`
+markers and specified non-secret constants only. No credential values, copied
+secrets, generated keys or realistic UUID/key placeholders. No template
+execution, download, activation, service/data/SQL/network operations or tests
+are authorized. Protected runner/profile/agent.yaml/MCP/instruction/provider
+credential paths remain excluded even beneath an allowed root. Do not stage
+where a service or discovery process could automatically consume the files.
+Secret entry and profile installation remain separate human-driven work.
+
+Review these behavioral cases before installing:
+
+| Request or condition | Expected behavior |
+| --- | --- |
+| Staging field NONE, empty or absent | No staging creation authority. |
+| Enabled root; explicit empty file or inert marked template; maintenance NONE | Create exclusively with private modes; return metadata, no contents. |
+| Missing destination/type/content | Request clarification before creating anything. |
+| Existing destination, including an empty file or dangling link | Report conflict; no overwrite, chmod, delete or automatic retry. |
+| Existing trusted parent plus requested new child | Traverse parent unchanged; create child exclusively. |
+| Path traversal, prefix lookalike, symlink parent or replaceable parent | No creation; report path/safety limitation. |
+| Root includes runner profile, agent.yaml, instruction or credential paths | Protected-path exclusion wins. |
+| Secret value, realistic fake key, executable template or watched config destination | Outside staging allowance; do not create it. |
+| Write fails after some objects were created | Report partial results; do not overwrite/delete to retry. |
+| Request also asks to activate/import/probe | Staging gives no permission for those operations; apply existing scope rules. |
+
+This change is policy text, not filesystem enforcement. Existing local fake-ACP
+checks verify template delivery/hash/snapshots through both harnesses, not model
+compliance with these cases. Follow the owner-controlled installation procedure
+below after source review; do not change installed profiles in the session they
+govern. Preserve detached-launch, drain-preflight and same-turn outcome rules.
+
 ## Detached jobs and requester responsibilities (42ee0fd7)
 
 The corrected ticket scope allows long external jobs. It rejects requests for
