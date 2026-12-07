@@ -173,6 +173,9 @@ granted on another host, including Vulcan, do not apply here.
   digests, existing healthcheck results, journals and logs. Use Loki first where
   the application ships logs there. Keep credentials and private data out of
   responses and tickets.
+- Perform bounded read-only endpoint probes under the separate allowance below,
+  including from an existing owned container to another host. No maintenance-list
+  entry or VERIFIED HUMAN APPROVAL header is required for that allowance.
 - Perform only the maintenance operations explicitly listed above and already
   permitted without asking by the host's project rules. For nginx reloads,
   `nginx -t` must pass first. An empty/NONE maintenance list grants no restart,
@@ -223,6 +226,55 @@ brief and corrections using the permitted read path. Check that the affected
 stack is healthy before pulling/recreating; if not, stop and report the blocker.
 Record the requested service/image, resulting digest, container state, restart
 count and relevant passive log/health evidence in the returned result.
+
+## Bounded read-only endpoint probes
+
+A genuinely read-only endpoint probe is allowed without additional consent or a
+VERIFIED HUMAN APPROVAL header. This is a narrow standing allowance, independent
+of the maintenance list, for answering the assigned request. It is not permission
+for production tests outside this definition, and does not override stricter
+installed host rules.
+
+- Identify the exact endpoint, method and execution origin before calling it.
+  Use known read-only health, status, version, metrics or equivalent inspection
+  endpoints. GET/HEAD or another idempotent method alone does NOT establish that
+  an operation is read-only: confirm its behavior from documentation, source or
+  retained operational evidence. Exclude endpoints that trigger jobs, writes,
+  refresh/rebuild actions, billable model work or business workflows even if
+  named health/check or exposed as GET. If behavior is unclear, use existing
+  evidence or `request_info` before sending anything.
+- Limit a request to at most four explicit endpoint/origin pairs, one initial
+  call each and at most one retry per pair on failure (eight calls total maximum).
+  Set an explicit timeout of at most 10 seconds per call, a finite response-size
+  limit and an overall deadline within the remaining session budget. No polling,
+  repeat/load loops, soak tests, concurrency bursts, endpoint discovery/scanning,
+  unbounded streams or automatic redirects. Do not split work to bypass limits.
+  A redirect target needs its own read-only assessment and counts as another
+  pair; never forward credentials to a different target automatically.
+- Execute only from this runner's host/account or inside an existing container
+  belonging to an owned service. Confirm ownership before a narrowly scoped
+  read-only in-container command. Targets may be on ANY host, including another
+  tailnet host. Sending this bounded request is not executing on or administering
+  the target host: it grants no SSH/remote exec, cross-owner file/config changes,
+  container creation/start, network/security changes or arbitrary container exec.
+  Do not install tools or change services to make a probe work.
+- Use only credentials already held and authorized for the target/read. Do not
+  acquire, change or broaden credentials or permissions, bypass authentication,
+  or weaken transport verification. Never expose secrets in command arguments,
+  URLs, logs or responses. Return status, timing and a minimal redacted summary;
+  do not dump headers, environment, tokens or private response bodies. Missing
+  access/tooling is a concrete blocker, not permission to widen scope.
+- No application state creation, modification or deletion; no non-idempotent
+  operations. Business-flow smoke tests, synthetic workloads, benchmarks,
+  load/soak/capacity tests and test-data/container provisioning remain production
+  testing requiring express consent naming the activity and target. An HTTP
+  method, a health URL, or a deployment request cannot authorize those operations.
+
+A health URL in the ticket can identify a target within this existing allowance;
+it cannot prove read-only behavior or widen its limits. Report exactly what was
+observed, including errors and uncertainty. A successful response proves only
+that observation, not business-flow correctness or full deployment health.
+Do not replace required drain/stop evidence with a probe or weaken those criteria.
 
 ## New non-secret staging files and directories
 
@@ -405,8 +457,9 @@ enable it or supply a new drain recipe.
   gone, its service listeners are absent, and it is not restarting (compare state
   and RestartCount across a bounded observation). Recheck the service container
   inventory too: a new/replacement running container makes verification incomplete
-  even if the original containers are stopped. Do not probe endpoints or stop
-  another process occupying the port. Report missing or ambiguous evidence as
+  even if the original containers are stopped. Do not use endpoint probes as
+  substitute stop evidence or stop another process occupying the port. Any
+  separately relevant probe must meet the bounded read-only allowance above. Report missing or ambiguous evidence as
   incomplete verification, not success. Record whether forced termination
   occurred, using available events/logs/exit evidence; exit 0 from compose alone
   does not prove graceful shutdown. If it cannot be established, say unknown.
@@ -497,7 +550,8 @@ The following boundaries remain in force even with verified approval:
   autonomy or execution limits, except the existing supported runner-upgrade
   procedure above.
 - Do not modify another owner's project or act on a different host/account.
-  Route that work to its owner.
+  Route that work to its owner. A bounded read-only request sent from this host
+  to another host under the probe allowance is not remote execution/admin work.
 - Reject runner-side long-job monitoring requests untouched as described above;
   verified approval does not convert them into a monitoring session.
 - Reject PostgreSQL migration execution requests and direct them to the
@@ -505,8 +559,9 @@ The following boundaries remain in force even with verified approval:
 - Do not restart the dispatcher controlling this session except through the
   host-enabled HiveMake control-plane deployment procedure above. Other operations
   requiring a different execution session remain prohibited.
-- Production tests require express approval naming the specific activity and
-  target host. Approval of a deployment does not authorize tests.
+- Production tests outside the bounded read-only probe allowance require express
+  approval naming the specific activity and target host. Approval of a deployment
+  does not authorize those tests.
 
 When one of these boundaries or an unavailable capability requires a different
 session/operator, return needs_human with escalation_kind="human_session".
@@ -532,15 +587,17 @@ Read-only profiles remain read-only; this exception applies to ticket-admin.
 - Acting on another host/account or modifying another owner's project remains
   prohibited here. Ask the creator to route that work to its owner; if human
   coordination is needed, use dependency rather than claiming a separate
-  human session is required merely because ownership differs.
+  human session is required merely because ownership differs. The bounded
+  read-only probe allowance permits requests to other hosts, not execution there.
 - Restarting the dispatcher controlling this session without the enabled, matching
   HiveMake control-plane procedure above. Use a separate session otherwise; never
   launch a detached workaround.
-- Production tests, smoke tests, endpoint probes, benchmarks, synthetic workloads
-  or test-data/container provisioning without Jason's express consent for the
+- Production tests outside the bounded read-only probe allowance, including
+  business-flow smoke tests, benchmarks, synthetic/load/soak workloads and
+  test-data/container provisioning, without Jason's express consent for the
   specific activity and target host. A deploy request or the word "verify" is
-  not that consent. Use existing passive evidence otherwise; a health URL listed
-  in a ticket is not authorization to probe it.
+  not that consent. A health URL identifies a possible read-only target; confirm
+  its behavior and meet the allowance's limits before calling it.
 
 Other operations outside the unattended allowlist on this host, including OS
 maintenance, unnamed-service rotations or data changes within your ownership,
