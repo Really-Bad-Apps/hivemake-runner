@@ -104,3 +104,11 @@ upgrade blindly. Preserve the execution ID for recovery.
 
 A failed handoff does not change the read-only template. Ordinary service
 operations still follow the admin profile's configured host scope.
+
+## Standing automatic updates
+
+For owner-enrolled Linux user-systemd installations, see [AUTO_UPDATES.md](AUTO_UPDATES.md).
+That path replaces ticket-by-ticket maintenance with signed runtime/adapter/policy
+bundles and an independent recovery timer. It is opt-in and mutually exclusive with
+`self_upgrade` in runner.yaml. Installing new source alone grants no authority or
+changes to existing host profiles. Unenrolled installations keep this manual handoff.

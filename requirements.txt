@@ -25,11 +25,21 @@ attrs==26.1.0
     #   -c requirements.txt
     #   aiohttp
 byteforge-loki-logging @ git+https://github.com/jmazzahacks/byteforge-loki-logging.git@d488e708a39f1638c13c5129b75a672847c48b9a
-    # via -r requirements.in
+    # via
+    #   -c requirements.txt
+    #   -r requirements.in
 certifi==2026.10.23
-    # via requests
+    # via
+    #   -c requirements.txt
+    #   requests
+cffi==2.1.1
+    # via cryptography
 charset-normalizer==3.5.2
-    # via requests
+    # via
+    #   -c requirements.txt
+    #   requests
+cryptography==46.0.7
+    # via -r requirements.in
 frozenlist==1.8.0
     # via
     #   -c requirements.txt
@@ -50,6 +60,8 @@ propcache==0.5.4
     #   -c requirements.txt
     #   aiohttp
     #   yarl
+pycparser==3.12
+    # via cffi
 pydantic==2.14.1
     # via
     #   -c requirements.txt
@@ -60,6 +72,7 @@ pydantic-core==2.50.1
     #   pydantic
 python-logging-loki @ git+https://github.com/waylayio/python-logging-loki.git@2b34c1ee2be8fd220191a184a4929af646df52ae
     # via
+    #   -c requirements.txt
     #   --override git-overrides.txt
     #   byteforge-loki-logging
 pyyaml==6.0.3
@@ -68,10 +81,13 @@ pyyaml==6.0.3
     #   -r requirements.in
 requests==2.34.2
     # via
+    #   -c requirements.txt
     #   byteforge-loki-logging
     #   python-logging-loki
 rfc3339==6.2
-    # via python-logging-loki
+    # via
+    #   -c requirements.txt
+    #   python-logging-loki
 typing-extensions==4.16.0
     # via
     #   -c requirements.txt
@@ -85,7 +101,9 @@ typing-inspection==0.4.4
     #   -c requirements.txt
     #   pydantic
 urllib3==2.8.0
-    # via requests
+    # via
+    #   -c requirements.txt
+    #   requests
 yarl==1.25.1
     # via
     #   -c requirements.txt

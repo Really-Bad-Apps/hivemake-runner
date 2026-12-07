@@ -1,0 +1,58 @@
+"""Generation boundaries and a durable seal for locally prepared environments."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from ..upgrade_state import atomic_write
+from .models import HEX, Enrollment, UpdateError, canonical, digest
+
+
+def generation_path(root: Path, release_id: str) -> Path:
+    if not isinstance(release_id, str) or not HEX.fullmatch(release_id):
+        raise UpdateError("invalid_generation")
+    path = root / "releases" / release_id
+    if path.resolve() != path:
+        raise UpdateError("generation_path_escape")
+    return path
+
+
+def tree_entries(root: Path) -> dict[str, str]:
+    entries = {}
+    for directory, children, files in os.walk(root, followlinks=False):
+        children[:] = sorted(name for name in children if name != "__pycache__")
+        base = Path(directory)
+        for name in sorted(children + files):
+            path = base / name
+            relative = path.relative_to(root).as_posix()
+            if relative in {"generation.json", "generation-seal.json"} or name.endswith(".pyc"):
+                continue
+            if path.is_symlink():
+                entries[relative] = "link:" + os.readlink(path)
+            elif path.is_file():
+                with path.open("rb") as source:
+                    entries[relative] = (
+                        str(path.stat().st_mode & 0o777)
+                        + ":"
+                        + hashlib.file_digest(source, "sha256").hexdigest()
+                    )
+            elif not path.is_dir():
+                raise UpdateError("generation_special_file")
+    return entries
+
+
+def seal(root: Path) -> str:
+    content = canonical(tree_entries(root))
+    atomic_write(root / "generation-seal.json", content.decode())
+    return digest(content)
+
+
+def verify_generation(root: Path, owner: Enrollment) -> dict:
+    metadata = json.loads((root / "generation.json").read_text())
+    if metadata["authority"] != owner.authority_hash() or metadata["release"] != root.name:
+        raise UpdateError("generation_authority_mismatch")
+    content = (root / "generation-seal.json").read_bytes()
+    if digest(content) != metadata.get("seal_sha256") or json.loads(content) != tree_entries(root):
+        raise UpdateError("generation_integrity_failed")
+    return metadata

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .updates.control import active as automatic_active
 from .upgrade_state import ACTIVE, UpgradePlan, read_plan, write_plan
 
 
@@ -38,7 +39,7 @@ def job_name(run_id: str) -> str:
 
 def active(manager: Any) -> bool:
     plan = read_plan(manager.config.state_dir)
-    return plan is not None and plan.phase in ACTIVE
+    return automatic_active(manager) or (plan is not None and plan.phase in ACTIVE)
 
 
 async def request_upgrade(manager: Any, data: dict) -> UpgradePlan:

@@ -297,3 +297,13 @@ Use `GET /runs/{execution_uuid}` to recover a lost response. Each new execution
 gets a fresh session with the project's shared instruction profile. These
 sessions close automatically when execution finishes. Existing interactive
 session endpoints keep their original behavior.
+
+## Automatic runtime and policy updates
+
+Owner-enrolled Linux user-systemd installations can use signed, immutable generations
+covering Python runtime dependencies, Node adapters and vendor policy revisions.
+Routine checks, deferrals, retries and rollback need no per-host approvals. Owner
+scope stays separate; genuine expansions produce consolidated release-level reports.
+See [AUTO_UPDATES.md](docs/AUTO_UPDATES.md) for packaging, enrollment, controls, recovery,
+report collection and the explicit same-account trust/monitoring limitations.
+Nothing is enrolled or restarted by installing this code.

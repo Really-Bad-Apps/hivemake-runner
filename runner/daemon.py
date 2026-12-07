@@ -21,6 +21,8 @@ from .logging_setup import setup_logging
 from .manager import Manager, RunnerError
 from .registration import OWNER_KEY_ENV, heartbeat, identity
 from .store import Store
+from .updates import control as update_control
+from .updates.state import receipt_snapshot
 from .upgrade_state import UPGRADE_PROTOCOL
 
 
@@ -123,9 +125,25 @@ def create_control_app(manager):
             "agents": manager.discovery,
         })
 
+    async def update_maintenance(request: web.Request) -> web.Response:
+        sock = request.transport.get_extra_info("socket")
+        if sock is None or sock.family != socket.AF_UNIX:
+            raise RunnerError("local_socket_required", 403)
+        if request.method == "POST":
+            return web.json_response(await update_control.reserve(manager, await request.json()))
+        return web.json_response(update_control.snapshot(manager))
+
+    async def update_status(request: web.Request) -> web.Response:
+        root = manager.config.auto_update
+        status = receipt_snapshot(root) if root else {"status": {"phase": "not_enrolled"}, "receipts": []}
+        return web.json_response(status)
+
     app.add_routes(
         [
             web.get("/health", health),
+            web.get("/updates", update_status),
+            web.get("/update-maintenance", update_maintenance),
+            web.post("/update-maintenance", update_maintenance),
             web.get("/maintenance", maintenance),
             web.post("/maintenance", maintenance),
             web.put("/attachments/{attachment_id}", retired_terminal_reply),
@@ -174,6 +192,9 @@ async def serve(config, config_path: Path | None = None):
         manager = Manager(config, store)
         manager.config_path = config_path
         manager.runner_id = runner_id
+        manager.generation = update_control.load_generation(config_path)
+        if config.auto_update and manager.generation:
+            manager.revision = manager.generation["revision"]
         if config.self_upgrade:
             manager.revision = await upgrade_control.command([
                 "git", "-C", str(Path(__file__).resolve().parents[1]), "rev-parse", "HEAD",

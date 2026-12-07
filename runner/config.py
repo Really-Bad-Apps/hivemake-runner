@@ -30,6 +30,7 @@ class Config:
     instruction_profiles: dict[str, Path] = field(default_factory=dict)
     discovery_interval: float = 60
     self_upgrade: UpgradePolicy | None = None
+    auto_update: Path | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -53,6 +54,7 @@ class Config:
             "display_name",
             "instruction_profiles",
             "self_upgrade",
+            "auto_update",
         }
         if set(data) - allowed:
             raise ValueError("Unknown runner configuration fields")
@@ -76,6 +78,10 @@ class Config:
             ):
                 raise ValueError("Each adapter command must be a nonempty argv list")
         options = {}
+        if "auto_update" in data:
+            options["auto_update"] = absolute(data["auto_update"])
+            if "self_upgrade" in data:
+                raise ValueError("auto_update supersedes self_upgrade; configure only one")
         if "self_upgrade" in data:
             options["self_upgrade"] = UpgradePolicy.parse(data["self_upgrade"])
         if data.get("codex_socket") is not None:
