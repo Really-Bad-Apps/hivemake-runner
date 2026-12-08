@@ -359,6 +359,7 @@ def publication_fixture(manifest, tmp_path):
 
 def test_publish_verifies_assets_and_tag_before_promotion(manifest, tmp_path, monkeypatch):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     commands = []
 
     def fake_gh(argv):
@@ -367,7 +368,7 @@ def test_publish_verifies_assets_and_tag_before_promotion(manifest, tmp_path, mo
             return "[]"
         if "--jq" in argv:
             return contract.revision
-        if "/releases/tags/" in argv[1]:
+        if "/releases/" in argv[1]:
             return json.dumps(remote)
         return ""
 
@@ -380,6 +381,7 @@ def test_publish_verifies_assets_and_tag_before_promotion(manifest, tmp_path, mo
 @pytest.mark.parametrize("published", [False, True])
 def test_resume_identical_assets_is_idempotent(manifest, tmp_path, monkeypatch, published):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     remote["draft"] = not published
     commands = []
 
@@ -396,6 +398,7 @@ def test_resume_identical_assets_is_idempotent(manifest, tmp_path, monkeypatch, 
 
 def test_resume_missing_asset_uploads_only_missing_then_verifies(manifest, tmp_path, monkeypatch):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     missing = remote["assets"].pop()
     commands = []
 
@@ -416,6 +419,7 @@ def test_resume_missing_asset_uploads_only_missing_then_verifies(manifest, tmp_p
 @pytest.mark.parametrize("fault", ["digest", "size", "state"])
 def test_resume_never_overwrites_conflicting_remote_assets(manifest, tmp_path, monkeypatch, fault):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     remote["assets"][0][fault] = "wrong"
     monkeypatch.setattr(publication, "ensure_tag", Mock())
     api = Mock(return_value=json.dumps(remote))
@@ -518,6 +522,7 @@ async def test_github_metadata_or_replay_never_reaches_download(
 
 def test_failed_upload_never_promotes_draft(manifest, tmp_path, monkeypatch):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     monkeypatch.setattr(publication, "ensure_tag", Mock())
     commands = []
 
@@ -533,6 +538,7 @@ def test_failed_upload_never_promotes_draft(manifest, tmp_path, monkeypatch):
 
 def test_resume_cli_verifies_signature_and_reuses_existing_bytes(manifest, tmp_path, monkeypatch):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     key = Ed25519PrivateKey.generate()
     key_path = tmp_path / "key"
     key_path.write_bytes(
@@ -587,6 +593,7 @@ def test_publication_malformed_assets_fail_with_safe_reason(tmp_path, assets):
 
 def test_publication_rechecks_tag_before_final_promotion(manifest, tmp_path, monkeypatch):
     contract, remote = publication_fixture(manifest, tmp_path)
+    monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     changed = {**remote, "tag_name": "another-release"}
     api = Mock(side_effect=[json.dumps(remote), json.dumps(changed)])
     monkeypatch.setattr(publication, "ensure_tag", Mock())
@@ -594,3 +601,45 @@ def test_publication_rechecks_tag_before_final_promotion(manifest, tmp_path, mon
     with pytest.raises(UpdateError, match="github_publication_release_changed"):
         publication.publish("org/repo", contract, tmp_path, resume=True)
     assert api.call_count == 2
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_publish_draft_uses_numeric_id_when_tag_endpoint_is_unavailable(
+    manifest, tmp_path, monkeypatch, resume
+):
+    contract, remote = publication_fixture(manifest, tmp_path)
+    commands = []
+    url = "https://api.github.com/repos/org/repo/releases/123"
+
+    def fake_gh(argv):
+        commands.append(argv)
+        if argv[:2] == ["release", "view"]:
+            assert argv[2] == remote["tag_name"]
+            return url
+        if argv[0] == "api":
+            assert argv[1] == url, "Draft by-tag reads return 404"
+            return json.dumps(remote)
+        return ""
+
+    monkeypatch.setattr(publication, "ensure_tag", Mock())
+    monkeypatch.setattr(publication, "gh", fake_gh)
+    publication.publish("org/repo", contract, tmp_path, resume=resume)
+    assert commands[-1][-2:] == ["--draft=false", "--latest"]
+    assert sum(c == ["api", url] for c in commands) == 2
+    assert not any("upload" in c for c in commands)
+    assert any("create" in c for c in commands) is not resume
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.github.com/repos/other/repo/releases/1",
+        "https://evil.example/releases/1",
+        "https://api.github.com/repos/org/repo/releases/1?token=secret",
+        "https://api.github.com/repos/org/repo/releases/tags/tag",
+    ],
+)
+def test_draft_lookup_rejects_unbound_api_url(monkeypatch, url):
+    monkeypatch.setattr(publication, "gh", Mock(return_value=url))
+    with pytest.raises(UpdateError, match="github_publication_release_url_invalid"):
+        publication.release_url("org/repo", "tag")

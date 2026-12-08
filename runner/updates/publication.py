@@ -75,6 +75,16 @@ def assets_match(remote: dict, output: Path, names: tuple[str, str]) -> list[str
     return missing
 
 
+def release_url(repo: str, tag: str) -> str:
+    # The REST by-tag endpoint only returns published releases. Resolve drafts
+    # through gh's release lookup, then pin both verification reads to one ID.
+    url = gh(["release", "view", tag, "--repo", repo, "--json", "apiUrl", "--jq", ".apiUrl"])
+    pattern = r"https://api\.github\.com/repos/" + re.escape(repo) + r"/releases/[1-9][0-9]*"
+    if not re.fullmatch(pattern, url):
+        raise UpdateError("github_publication_release_url_invalid")
+    return url
+
+
 def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False) -> None:
     repository("github://" + repo)
     tag = f"runner-{manifest.channel}-{manifest.sequence}-{manifest.platform}"
@@ -107,7 +117,8 @@ def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False
                 str(archive),
             ]
         )
-    remote = json.loads(gh(["api", f"repos/{repo}/releases/tags/{tag}"]))
+    url = release_url(repo, tag)
+    remote = json.loads(gh(["api", url]))
     if (
         not isinstance(remote, dict)
         or remote.get("tag_name") != tag
@@ -122,7 +133,7 @@ def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False
         return  # Ambiguous publish succeeded. Do not alter published/immutable releases.
     if missing:
         gh(["release", "upload", tag, "--repo", repo, *[str(output / name) for name in missing]])
-    checked = json.loads(gh(["api", f"repos/{repo}/releases/tags/{tag}"]))
+    checked = json.loads(gh(["api", url]))
     if (
         not isinstance(checked, dict)
         or checked.get("tag_name") != tag
