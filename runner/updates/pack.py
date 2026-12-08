@@ -84,10 +84,27 @@ def archive_payload(payload: Path, output: Path) -> dict[str, FileEntry]:
     return files
 
 
+def validate_native_check(path: Path | None, manifest: Manifest) -> None:
+    if manifest.platform != "darwin-arm64":
+        return
+    if path is None:
+        return  # Native behavior may be established by the owner enrollment retry.
+    native = json.loads(path.read_text())
+    expected = {name: entry.sha256 for name, entry in manifest.files.items()}
+    if (
+        native.get("platform") != manifest.platform
+        or native.get("python") != manifest.python
+        or native.get("node_major") != manifest.node_major
+        or native.get("files") != expected
+    ):
+        raise UpdateError("native_validation_mismatch")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--payload", type=Path)
     parser.add_argument("--metadata", type=Path)
+    parser.add_argument("--native-check", type=Path)
     parser.add_argument(
         "--key", type=Path, help="Optional legacy signed mode: existing base64 Ed25519 private key"
     )
@@ -151,6 +168,7 @@ def main() -> None:
     manifest_name, bundle_name = asset_names(data["channel"], data["platform"])
     data["url"] = f"https://github.com/{args.github_repo}/releases/download/{tag}/{bundle_name}"
     manifest = Manifest.parse(data)
+    validate_native_check(args.native_check, manifest)
     if json.loads((args.payload / "source.json").read_text())["revision"] != manifest.revision:
         raise UpdateError("source_revision_mismatch")
     metadata_path = args.output / manifest_name

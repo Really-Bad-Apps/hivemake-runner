@@ -7,58 +7,23 @@ from uuid import uuid4
 
 import aiohttp
 
-from .bundle import command, validate_owner
+from .bundle import validate_owner
 from .integrity import generation_path, verify_generation
+from .launchd import LaunchdSupervisor
 from .models import ACTIVE, Enrollment, Receipt, Transaction, UpdateError
 from .state import current, emit, save, schedule, switch, transaction
+from .supervisor import Supervisor
 
 STARTUP_SECONDS = 120
 DRAIN_SECONDS = 300
-
-
-class Supervisor:
-    def __init__(self, owner: Enrollment) -> None:
-        self.owner = owner
-
-    async def service(self, action: str) -> str:
-        return await command(["systemctl", "--user", action, self.owner.service], 40)
-
-    async def binding(self) -> None:
-        root = Path(self.owner.root)
-        bootstrap_id = json.loads((root / "bootstrap.json").read_text())["release"]
-        bootstrap = generation_path(root, bootstrap_id)
-        expected = (
-            f"{bootstrap}/.venv/bin/python -B -E -m runner.updates.cli launch "
-            f"--enrollment {root}/enrollment.json"
-        )
-        actual = await command(
-            ["systemctl", "--user", "show", self.owner.service, "-p", "ExecStart", "--value"], 10
-        )
-        if f"argv[]={expected} ;" not in actual:
-            raise UpdateError("service_binding_changed")
-
-    async def pid(self) -> str:
-        return await command(
-            ["systemctl", "--user", "show", self.owner.service, "-p", "MainPID", "--value"], 10
-        )
-
-    async def status(self, transaction_id: str | None = None) -> dict:
-        timeout = aiohttp.ClientTimeout(total=5)
-        connector = aiohttp.UnixConnector(path=self.owner.socket)
-        async with aiohttp.ClientSession(connector=connector, timeout=timeout) as client:
-            arguments = {"json": {"transaction": transaction_id}} if transaction_id else {}
-            method = "POST" if transaction_id else "GET"
-            async with client.request(
-                method, "http://localhost/update-maintenance", **arguments
-            ) as response:
-                response.raise_for_status()
-                return await response.json()
 
 
 class Engine:
     def __init__(self, owner: Enrollment, supervisor: Supervisor | None = None) -> None:
         self.owner = owner
         self.root = Path(owner.root)
+        if supervisor is None and owner.supervisor == "launchd":
+            supervisor = LaunchdSupervisor(owner)
         self.supervisor = supervisor or Supervisor(owner)
 
     def record(self, intent: Transaction) -> None:

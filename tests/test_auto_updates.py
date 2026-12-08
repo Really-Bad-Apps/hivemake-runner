@@ -25,7 +25,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from runner.daemon import create_control_app
 from runner.manager import RunnerError
 from runner.store import Store
-from runner.updates import bundle, cli, control, engine, enroll, payload, policies, worker
+from runner.updates import (
+    bundle,
+    cli,
+    control,
+    engine,
+    enroll,
+    payload,
+    policies,
+    supervisor,
+    worker,
+)
 from runner.updates.collector import Source, collect
 from runner.updates.engine import Engine
 from runner.updates.enroll import units
@@ -999,7 +1009,7 @@ async def test_systemd_binding_requires_exact_enrolled_launcher(owner, monkeypat
     (root / "bootstrap.json").write_text(json.dumps({"release": OLD}))
     expected = f"{root}/releases/{OLD}/.venv/bin/python -B -E -m runner.updates.cli launch --enrollment {root}/enrollment.json"
     command = AsyncMock(return_value=f"{{ path=/python ; argv[]={expected} ; ignore_errors=no ; }}")
-    monkeypatch.setattr(engine, "command", command)
+    monkeypatch.setattr(supervisor, "command", command)
     await engine.Supervisor(owner).binding()
     command.return_value = "{ path=/python ; argv[]=/python another-installation ; }"
     with pytest.raises(UpdateError, match="service_binding_changed"):

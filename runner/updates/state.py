@@ -16,6 +16,9 @@ from .models import ACTIVE, HEX, Enrollment, Receipt, Schedule, Transaction, Upd
 
 def save(path: Path, value: object) -> None:
     data = asdict(value)
+    if isinstance(value, Enrollment) and value.supervisor == "systemd":
+        data.pop("supervisor")
+        data.pop("launchd_plist")
     if isinstance(value, Enrollment) and value.trust == "signed":
         data.pop("trust")  # Keep old signed bootstrap readers compatible.
     if isinstance(value, Schedule) and not value.source:

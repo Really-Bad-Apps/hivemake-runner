@@ -12,12 +12,16 @@ from ..upgrade_state import atomic_write, read_plan
 from .bundle import stage, validate_owner
 from .github import GitHub
 from .integrity import generation_path, verify_generation
+from .launchd import prepare_units
 from .manifest import accept, verify
 from .models import ACTIVE, Enrollment, Manifest, Receipt, Schedule, UpdateError
 from .state import current, emit, installation_lock, save, switch, transaction
 
 
 def units(owner: Enrollment, bootstrap: Path) -> None:
+    if owner.supervisor == "launchd":
+        prepare_units(owner, bootstrap)
+        return
     root = Path(owner.root)
     directory = root / "units"
     directory.mkdir(mode=0o700, exist_ok=True)

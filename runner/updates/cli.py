@@ -14,6 +14,7 @@ from .bundle import validate_owner
 from .collector import Source, collect
 from .engine import Engine
 from .enroll import delegate_worker, launch, prepare
+from .launchd import load_environment
 from .models import Enrollment, Receipt, UpdateError
 from .reports import publish_local
 from .state import current, emit, installation_lock, public_status, save, transaction
@@ -111,6 +112,8 @@ def main() -> None:
     os.umask(0o077)
     args = parser.parse_args()
     try:
+        if args.action in {"launch", "tick"}:
+            load_environment(Enrollment.load(args.enrollment))
         if args.action == "tick":
             setup_logging()
             delegate_worker(args.enrollment, args.now)

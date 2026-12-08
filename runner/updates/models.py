@@ -102,8 +102,20 @@ class Enrollment:
     same_account_trust_acknowledged: bool = False
     github_token_env: str | None = None
     trust: str | None = None
+    supervisor: str = "systemd"
+    launchd_plist: str | None = None
 
     def __post_init__(self) -> None:
+        if self.supervisor not in {"systemd", "launchd"}:
+            raise UpdateError("unsupported_supervisor")
+        if self.supervisor == "launchd":
+            if not self.launchd_plist:
+                raise UpdateError("launchd_plist_required")
+            absolute(self.launchd_plist)
+            if not TOKEN.fullmatch(self.service):
+                raise UpdateError("invalid_launchd_label")
+        elif self.launchd_plist is not None:
+            raise UpdateError("unexpected_launchd_plist")
         if self.trust is None:
             object.__setattr__(self, "trust", "signed" if self.keys else "github")
         if self.trust not in {"signed", "github"}:
@@ -129,7 +141,10 @@ class Enrollment:
         if (
             self.protocol != PROTOCOL
             or not HEX.fullmatch(self.config_sha256)
-            or not re.fullmatch(r"[a-zA-Z0-9_-]+\.service", self.service)
+            or (
+                self.supervisor == "systemd"
+                and not re.fullmatch(r"[a-zA-Z0-9_-]+\.service", self.service)
+            )
             or not TOKEN.fullmatch(self.channel)
             or type(self.uid) is not int
             or type(self.enabled) is not bool
@@ -157,6 +172,9 @@ class Enrollment:
 
     def authority_hash(self) -> str:
         data = asdict(self)
+        if self.supervisor == "systemd":
+            data.pop("supervisor")
+            data.pop("launchd_plist")
         if self.trust == "signed":
             data.pop("trust")  # Preserve existing signed-generation authority hashes.
         else:

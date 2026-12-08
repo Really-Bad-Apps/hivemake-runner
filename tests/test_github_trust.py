@@ -198,6 +198,16 @@ async def test_enrollment_input_race_never_persists_changed_grant(
 
 def test_legacy_authority_hash_is_byte_compatible(owner):
     data = asdict(owner)
-    for key in ("enabled", "pin", "feed", "channel", "keys", "github_token_env", "trust"):
+    for key in (
+        "enabled",
+        "pin",
+        "feed",
+        "channel",
+        "keys",
+        "github_token_env",
+        "trust",
+        "supervisor",
+        "launchd_plist",
+    ):
         data.pop(key)
     assert owner.authority_hash() == digest(canonical(data))

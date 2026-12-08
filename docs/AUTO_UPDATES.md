@@ -275,6 +275,26 @@ separately. Preserve role bindings, identity, credentials, SQLite/WAL and owner
 restrictions. This procedure supports Linux user-systemd with standard adapters;
 stop with a compatibility report for other layouts rather than adapting them silently.
 
+### Platform gate before bootstrap
+
+The published enrollment path below currently supports **Linux x86-64 with
+user-systemd only**. Check OS, architecture and supervisor before downloading or
+running bootstrap commands. A working manual runner installation does not imply
+that automatic updates support that host.
+
+**macOS Apple Silicon (`Darwin arm64`, launchd) cannot enroll using this release.**
+Keep the existing manual installation and its identity/configuration intact; do
+not install systemd units, substitute Linux wheels, or rewrite the launchd wrapper
+to bypass this gate. macOS updater support is tracked in ticket
+`434b58fb-ae46-4d61-9c87-a43ac60eb522`. This same guide will carry the supported
+macOS procedure after publication of its platform bundle.
+A GUI LaunchAgent requires a logged-in GUI session after reboot.
+
+Runtime versions are exact compatibility requirements, not minimum versions:
+Python **minor** and Node **major** must match the selected manifest. In particular,
+Python 3.13/Node 26 do not satisfy sequence 1 Linux's Python 3.12/Node 24 contract.
+Do not replace an existing host runtime as an enrollment workaround.
+
 ### Bootstrap the published auto-update release
 
 Existing checkouts may not contain `runner.updates`. First obtain the verified
@@ -518,8 +538,87 @@ logins or prove model policy compliance. The systemd interface is fixture-tested
 installed units have not been activated during development.
 No production host, deployment, signing secret or enrollment was changed during development.
 
-Before rollout, review the exact packaging/repository inputs, exercise the installed user
-units in an authorized local canary and separately authorize any production activity.
-The initial supported path is Linux user-systemd with standard adapters. macOS/system
-units, native binary packaging, OS sandboxing, automatic incompatible SQLite migrations
-and signing-secret provisioning are outside this release's supported scope.
+Review the exact packaging/repository inputs before rollout. The published sequence 1
+release supports Linux user-systemd only; the macOS retry path below requires its own
+platform bundle. Native launchd behavior will be established by the owner retry,
+without a separate fixture canary prerequisite. System-level units, OS sandboxing,
+automatic incompatible SQLite migrations and signing-secret provisioning remain
+outside the supported scope.
+
+## macOS launchd installation and retry
+
+The source now includes a per-user launchd backend. A **darwin-arm64 release is
+not published yet**, so the retry cannot run from the current Linux artifact.
+The publisher must first commit/push this implementation and publish the Mac
+bundle; this section will then carry its exact release URL and checksums.
+Native launchd behavior has not yet been verified: the owner’s enrollment retry
+will establish it. No separate fixture canary is required before that handoff.
+No existing Linux release assets may be replaced to add this support.
+
+For an approved macOS enrollment, the owner enrollment JSON uses
+`"supervisor": "launchd"`, `"service": "ai.hivemake.runner"` (the actual existing
+label), and `"launchd_plist": "/Users/<account>/Library/LaunchAgents/ai.hivemake.runner.plist"`.
+Use canonical absolute paths and the actual UID; preserve runner UUID, state,
+socket, configuration, profile grants and literal environment file. Each separate
+installation has its own label, plist, root and UUID. The existing systemd JSON
+and generation authority hashes remain compatible without new fields.
+
+`prepare-enrollment` produces a runner plist and an independent
+`ai.hivemake.update.<runner-uuid>.plist` under the enrollment root's `units/`.
+It does not install them or change services. Both use the verified bootstrap
+Python launcher; the CLI reads the enrolled environment as literal KEY=VALUE
+without shell evaluation. Include the owner's approved HOME/PATH in that file;
+launchd does not read interactive shell profiles. The updater runs every 60
+seconds to check durable recovery/scheduling; normal release checks retain their
+daily schedule. GUI login is required for both jobs after reboot.
+
+Owner activation, when directed to retry using the published Mac bundle:
+wait for the existing runner to be idle, preserve its existing plist/wrapper and
+config, stop its existing label, install the generated runner plist at the exact
+enrolled path and the updater plist in that account's LaunchAgents directory,
+and bootstrap both in `gui/<uid>`. Do not replace the wrapper in place or reuse
+another installation's label. Keep the prior manual installation available for
+owner recovery. If activation fails, boot out only these new jobs and restore
+the saved original plist/config; do not delete identity, SQLite/WAL or credentials.
+The update engine retains its drain, generation integrity, PID, identity,
+readiness and rollback checks. Unexpected launchctl output fails closed.
+
+### Native artifact and validation path
+
+Helios reports Python 3.13 and Node 26. Build and validate a **darwin-arm64,
+Python 3.13, Node 26** candidate against the pinned dependency locks before
+claiming that combination is compatible. Do not replace Helios runtimes to fit
+the Linux bundle. If native wheels or adapters reject that baseline, report the
+specific dependency and seek an explicit runtime decision.
+
+On an authorized native Apple Silicon build environment, prepare the reviewed
+clean source, matching wheelhouse/provenance and native adapter `npm ci` tree
+using the release preparation section above. Do not copy Linux node_modules or
+wheels. Assemble the payload, then run from the project virtual environment:
+
+```bash
+python -m runner.updates.native --payload /absolute/payload \
+  --uv /absolute/uv --node /absolute/node
+./build-publish.sh --payload /absolute/payload --metadata /absolute/metadata.json \
+  --native-check /absolute/payload.native-check.json --output /absolute/new-release
+```
+
+Set metadata platform to `darwin-arm64`, Python to `3.13`, Node major to `26`,
+reviewed source revision and a new sequence for that channel/platform. The native
+check binds the payload inventory to an actual offline wheel install, dependency
+consistency and daemon/CLI imports under the native interpreter. Packaging rejects
+mismatched evidence when `--native-check` is supplied. The native check is optional
+build evidence, not a separate canary prerequisite. A platform-correct wheelhouse
+and native adapter tree remain necessary: the runtime cannot use Linux artifacts.
+Use `build-publish.sh --publish` with release approval to publish a new immutable
+Mac release; ordinary packaging does not publish or enroll any host.
+
+After publication, the host owner follows this guide when asked to retry. Check
+plist syntax, then perform the idle activation described above and inspect updater
+status and runner readiness. Report any native failure with the updater reason,
+service state and logs without exposing credentials. Preserve the old manual
+installation until this retry succeeds. Do not claim native verification from
+Linux unit tests or require a separate fixture test before attempting enrollment.
+
+The checkout currently has no tracked CI workflows providing a native validation
+job. No native CI execution or paid resource provisioning is part of this change.
