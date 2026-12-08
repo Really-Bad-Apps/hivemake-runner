@@ -33,6 +33,8 @@ def definition(owner: Enrollment, bootstrap: Path, action: str) -> dict:
         "Label": owner.service if action == "launch" else "ai.hivemake.update." + owner.runner_id,
         "ProgramArguments": arguments(owner, bootstrap, action),
         "WorkingDirectory": str(bootstrap),
+        "StandardOutPath": str(Path(owner.root) / "logs" / (action + ".stdout.log")),
+        "StandardErrorPath": str(Path(owner.root) / "logs" / (action + ".stderr.log")),
         "Umask": 63,
         "RunAtLoad": True,
         "EnvironmentVariables": {"PYTHONDONTWRITEBYTECODE": "1"},
@@ -45,6 +47,16 @@ def definition(owner: Enrollment, bootstrap: Path, action: str) -> dict:
 
 
 def prepare_units(owner: Enrollment, bootstrap: Path) -> None:
+    logs = Path(owner.root) / "logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    if logs.is_symlink() or logs.stat().st_uid != owner.uid:
+        raise UpdateError("invalid_log_directory")
+    logs.chmod(0o700)
+    for action in ("launch", "tick"):
+        for stream in ("stdout", "stderr"):
+            path = logs / f"{action}.{stream}.log"
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(descriptor)
     directory = Path(owner.root) / "units"
     directory.mkdir(mode=0o700, exist_ok=True)
     for action in ("launch", "tick"):
@@ -103,7 +115,10 @@ class LaunchdSupervisor(Supervisor):
         path = Path(self.owner.launchd_plist)
         if path.is_symlink() or path.stat().st_uid != self.owner.uid or path.stat().st_mode & 0o022:
             raise UpdateError("service_binding_changed")
-        if plistlib.loads(path.read_bytes()) != expected:
+        legacy = dict(expected)
+        legacy.pop("StandardOutPath")
+        legacy.pop("StandardErrorPath")
+        if plistlib.loads(path.read_bytes()) not in (expected, legacy):
             raise UpdateError("service_binding_changed")
         if self.owner.service in await self.jobs():
             loaded = plistlib.loads(

@@ -289,8 +289,9 @@ host runtimes silently. A GUI LaunchAgent requires the user to log in after rebo
 
 The Mac bundle was built on native Apple Silicon with Python 3.13.17/Node 26.14.0.
 Offline dependencies, runner imports and both ACP adapter initialization checks
-passed. **Actual launchd lifecycle remains unverified and will be established by
-Helios's owner retry.** This guide does not claim the host has been enrolled.
+passed. Helios subsequently reported successful enrollment, unchanged identity and
+three ticket-read-only agents, and two normal updater runs on source `4472310d`.
+Subsequent fixes still require native owner validation; Linux fixtures do not prove it.
 
 ### Bootstrap the published auto-update release
 
@@ -319,7 +320,7 @@ case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)
     PLATFORM=linux-x86_64
     MANIFEST_SHA=56af7ad29c981df9441f0722aa5de1066121b69fb09c1ce0ef97889bf6ace887
-    BUNDLE_SHA=bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b75f33d85
+    BUNDLE_SHA=bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85
     ;;
   Darwin-arm64)
     PLATFORM=darwin-arm64
@@ -566,9 +567,9 @@ installed units have not been activated during development.
 No production host, deployment, signing secret or enrollment was changed during development.
 
 Review the exact packaging/repository inputs before rollout. Sequence 1 has separate
-Linux user-systemd and Apple Silicon launchd bundles. Native launchd behavior will
-be established by the owner retry,
-without a separate fixture canary prerequisite. System-level units, OS sandboxing,
+Linux user-systemd and Apple Silicon launchd bundles. Helios reported successful sequence-1 launchd enrollment; changes made afterward
+remain locally fixture-tested until an authorized owner retry. There is no separate
+fixture canary prerequisite. System-level units, OS sandboxing,
 automatic incompatible SQLite migrations and signing-secret provisioning remain
 outside the supported scope.
 
@@ -605,6 +606,14 @@ plutil -lint "$ROOT/units/$LABEL.plist" "$ROOT/units/$WORKER.plist"
 launchctl print "gui/$OWNER_UID/$LABEL"
 # Proceed only after the original config/plist recovery copies and idle window are confirmed.
 launchctl bootout "gui/$OWNER_UID/$LABEL"
+# bootout returns before asynchronous label teardown completes.
+DEADLINE=$((SECONDS + 40))
+while launchctl print "gui/$OWNER_UID/$LABEL" >/dev/null 2>&1; do
+  (( SECONDS < DEADLINE )) || { echo 'Runner teardown timed out; stop' >&2; exit 1; }
+  sleep 1
+done
+# A missing GUI domain is an error, not proof that teardown succeeded.
+launchctl print "gui/$OWNER_UID" >/dev/null
 install -m 600 "$ROOT/units/$LABEL.plist" "$PLIST"
 install -m 600 "$ROOT/units/$WORKER.plist" "$WORKER_PLIST"
 launchctl bootstrap "gui/$OWNER_UID" "$PLIST"
@@ -673,3 +682,38 @@ Linux unit tests or require a separate fixture test before attempting enrollment
 Native build evidence: [run 48158563780](https://github.com/Really-Bad-Apps/hivemake-runner/actions/runs/48158563780),
 successful attempt 2. The manual-only workflow is in `.github/workflows/build-macos-bundle.yml`.
 It performs no release publication or host enrollment.
+
+### Environment, logs and retained runtime prerequisites
+
+Before Mac activation, explicitly review literal `HOME` and `PATH` entries in the
+private owner EnvironmentFile. HOME must name the owning account; PATH must include
+its approved tool directories (for example `/opt/homebrew/bin`) and system tools.
+Do not source shell profiles or copy the entire interactive environment. Credentials
+stay in the private environment file, never in plist arguments or release files.
+The launcher prepends the selected generation's Node shim and preserves this PATH.
+
+New source generates stdout/stderr destinations under `<update-root>/logs`, with
+0700 directory and 0600 files for both runner and updater. Treat logs as private:
+subprocess output can contain sensitive data; do not publish raw logs. Arrange owner
+log retention separately. Sequence-1 immutable bundles still generate the old plists;
+they need the existing Loki environment for log collection. Do not add fields to an
+already enrolled sequence-1 plist: its retained bootstrap requires exact equality.
+A later runtime update alone does not replace that bootstrap or its plists. New
+logging enrollment needs a separately approved bootstrap migration/new baseline.
+
+Python, Node and uv are external prerequisites, not bundled runtimes. Enrollment
+binds canonical executable paths. A Homebrew Cellar path or uv-managed interpreter
+must remain installed for bootstrap, current, previous and rollback generations.
+Pin/retain the selected runtime versions through the owning host's normal process;
+do not substitute a moving symlink or remove them during package-manager cleanup.
+Changing these paths needs an owner-reviewed migration; editing enrollment metadata
+invalidates its authority binding. A newer PATH does not repair a missing pinned
+Python interpreter or Node shim target.
+
+`status` is the latest update receipt, not a live supervisor probe: the initial
+`enrolled/units_not_installed` receipt can remain until a scheduled check runs.
+Use the passive readiness evidence above; do not force an update to change this label.
+On older runners without admission controls, an idle snapshot alone is insufficient:
+the owner must prevent new dispatch throughout activation or defer enrollment.
+For activation recovery, wait for each removed label to disappear (bounded as above)
+before bootstrapping its saved original plist, including when restoring after failure.

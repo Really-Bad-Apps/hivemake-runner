@@ -3,6 +3,7 @@
 import json
 import os
 import plistlib
+import re
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,6 +92,12 @@ async def test_binding_pid_and_tamper(mac, monkeypatch):
     supervisor = launchd.LaunchdSupervisor(mac)
     await supervisor.binding()
     assert await supervisor.pid() == "123"
+    legacy = dict(expected)
+    legacy.pop("StandardOutPath")
+    legacy.pop("StandardErrorPath")
+    path.write_bytes(plistlib.dumps(legacy))
+    await supervisor.binding()
+    path.write_bytes(plistlib.dumps(expected))
     expected["ProgramArguments"] = ["/bin/false"]
     with pytest.raises(UpdateError, match="service_binding_changed"):
         await supervisor.binding()
@@ -140,3 +147,47 @@ def test_linux_enrollment_preserves_old_reader_schema(owner, tmp_path):
     data = json.loads(path.read_text())
     assert "supervisor" not in data
     assert "launchd_plist" not in data
+
+
+def test_private_log_destinations(mac):
+    root = Path(mac.root)
+    launchd.prepare_units(mac, root / "releases" / OLD)
+    assert (root / "logs").stat().st_mode & 0o777 == 0o700
+    for action in ("launch", "tick"):
+        definition = launchd.definition(mac, root / "releases" / OLD, action)
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            path = Path(definition[key])
+            assert path.parent == root / "logs"
+            assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_log_directory_symlink_rejected(mac, tmp_path):
+    (Path(mac.root) / "logs").symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(UpdateError, match="invalid_log_directory"):
+        launchd.prepare_units(mac, Path(mac.root) / "releases" / OLD)
+
+
+def test_published_bootstrap_checksums():
+    guide = (Path(__file__).parents[1] / "docs/AUTO_UPDATES.md").read_text()
+    hashes = re.findall(r"^    (?:MANIFEST|BUNDLE)_SHA=(\S+)$", guide, re.MULTILINE)
+    # GitHub release asset API digests independently verified 2026-12-08.
+    assert hashes == [
+        "56af7ad29c981df9441f0722aa5de1066121b69fb09c1ce0ef97889bf6ace887",
+        "bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85",
+        "e758423211ea407829a1a339d0aacd2125424374e1ababd2c16ba14288daee6b",
+        "d461300c373ea6402bc1916a39f3e8c28a49f614304d4bb0606b08afdc379e47",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stop_waits_for_label_teardown(mac, monkeypatch):
+    supervisor = launchd.LaunchdSupervisor(mac)
+    supervisor.binding = AsyncMock()
+    supervisor.jobs = AsyncMock(side_effect=[{mac.service: "-"}, {mac.service: "-"}, {}])
+    command = AsyncMock(return_value="")
+    sleep = AsyncMock()
+    monkeypatch.setattr(launchd, "command", command)
+    monkeypatch.setattr(launchd.asyncio, "sleep", sleep)
+    await supervisor.service("stop")
+    assert supervisor.jobs.await_count == 3
+    sleep.assert_awaited_once_with(0.2)
