@@ -1,4 +1,4 @@
-# Automatic runner and policy updates (Linux user systemd)
+# Automatic runner and policy updates (systemd and launchd)
 
 Implementation authorization: Jason, b993035b-fe78-4fa9-b121-98a88be0c496.
 Automation decision: f8c3e292-6e10-4a34-9b46-46c80adeca5c. One-time owner enrollment
@@ -272,56 +272,73 @@ changed. Identify the actual OS account/UID, runner UUID, service, config, state
 socket, EnvironmentFile and agent/profile mappings before touching files. Do not
 infer ownership from a hostname or assume `/home/foo`; enroll each installation
 separately. Preserve role bindings, identity, credentials, SQLite/WAL and owner
-restrictions. This procedure supports Linux user-systemd with standard adapters;
-stop with a compatibility report for other layouts rather than adapting them silently.
+restrictions. Choose the platform branch below: Linux x86-64 user-systemd or
+macOS Apple Silicon per-user launchd, with standard adapters. Stop with a
+compatibility report for other layouts rather than adapting them silently.
 
 ### Platform gate before bootstrap
 
-The published enrollment path below currently supports **Linux x86-64 with
-user-systemd only**. Check OS, architecture and supervisor before downloading or
-running bootstrap commands. A working manual runner installation does not imply
-that automatic updates support that host.
+| Platform / supervisor | Release | Required runtime |
+|---|---|---|
+| Linux x86-64 / user-systemd | `runner-stable-1-linux-x86_64` | Python 3.12, Node 24, uv |
+| macOS Apple Silicon / user launchd | `runner-stable-1-darwin-arm64` | Python 3.13, Node 26, uv |
 
-**macOS Apple Silicon (`Darwin arm64`, launchd) cannot enroll using this release.**
-Keep the existing manual installation and its identity/configuration intact; do
-not install systemd units, substitute Linux wheels, or rewrite the launchd wrapper
-to bypass this gate. macOS updater support is tracked in ticket
-`434b58fb-ae46-4d61-9c87-a43ac60eb522`. This same guide will carry the supported
-macOS procedure after publication of its platform bundle.
-A GUI LaunchAgent requires a logged-in GUI session after reboot.
+Python **minor** and Node **major** must match the manifest; these are not minimum
+versions. Use native arm64 executables on Mac, not Rosetta/x86-64. Do not replace
+host runtimes silently. A GUI LaunchAgent requires the user to log in after reboot.
 
-Runtime versions are exact compatibility requirements, not minimum versions:
-Python **minor** and Node **major** must match the selected manifest. In particular,
-Python 3.13/Node 26 do not satisfy sequence 1 Linux's Python 3.12/Node 24 contract.
-Do not replace an existing host runtime as an enrollment workaround.
+The Mac bundle was built on native Apple Silicon with Python 3.13.17/Node 26.14.0.
+Offline dependencies, runner imports and both ACP adapter initialization checks
+passed. **Actual launchd lifecycle remains unverified and will be established by
+Helios's owner retry.** This guide does not claim the host has been enrolled.
 
 ### Bootstrap the published auto-update release
 
-Existing checkouts may not contain `runner.updates`. First obtain the verified
-[stable sequence 1 release](https://github.com/Really-Bad-Apps/hivemake-runner/releases/tag/runner-stable-1-linux-x86_64),
-source `75b9a93149da28b90a442d1d4f4e1502f8c44234`. Its prerequisites are Linux x86-64,
-an already-installed Python **3.12**, Node **24** and uv. This is a Python runtime,
-adapter and policy bundle, not a standalone native executable. No signing keys or
-GitHub credentials are needed for this public release.
+Existing checkouts may not contain `runner.updates`. Download the matching release:
+[Linux sequence 1](https://github.com/Really-Bad-Apps/hivemake-runner/releases/tag/runner-stable-1-linux-x86_64)
+(source `75b9a93149da28b90a442d1d4f4e1502f8c44234`) or
+[Mac sequence 1](https://github.com/Really-Bad-Apps/hivemake-runner/releases/tag/runner-stable-1-darwin-arm64)
+(source `4472310d08be9841793b87fda4bca6e19db65c1a`). These contain Python runtime,
+adapters and policies, not standalone executables. No signing keys or GitHub
+credentials are needed.
 
-As the identified account, set `PREP` to a new canonical absolute private directory
-in its owned tree, `PYTHON` to its verified canonical Python 3.12 executable and
-`UV` to its canonical uv executable. This prepares tooling without changing a service:
+Run these commands in **Bash** as the identified account. Set `PREP` to a new
+canonical absolute private directory, `PYTHON` to the canonical installed matching
+Python executable, and `UV` to the canonical uv executable. The commands prepare
+tooling without changing the running service:
 
 ```bash
 set -euo pipefail
 umask 077
 : "${PREP:?Set a new private absolute preparation directory}"
-: "${PYTHON:?Set the verified canonical Python 3.12 executable}"
+: "${PYTHON:?Set the verified canonical Python executable for this platform}"
 : "${UV:?Set the canonical uv executable}"
 mkdir -m 700 "$PREP"
 cd "$PREP"
-RELEASE_BASE=https://github.com/Really-Bad-Apps/hivemake-runner/releases/download/runner-stable-1-linux-x86_64
-curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-linux-x86_64.manifest.json" -o manifest.json
-curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-linux-x86_64.tar.gz" -o bundle.tar.gz
-printf '%s\n' '56af7ad29c981df9441f0722aa5de1066121b69fb09c1ce0ef97889bf6ace887  manifest.json' 'bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85  bundle.tar.gz' | sha256sum --check
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    PLATFORM=linux-x86_64
+    MANIFEST_SHA=56af7ad29c981df9441f0722aa5de1066121b69fb09c1ce0ef97889bf6ace887
+    BUNDLE_SHA=bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b75f33d85
+    ;;
+  Darwin-arm64)
+    PLATFORM=darwin-arm64
+    MANIFEST_SHA=e758423211ea407829a1a339d0aacd2125424374e1ababd2c16ba14288daee6b
+    BUNDLE_SHA=d461300c373ea6402bc1916a39f3e8c28a49f614304d4bb0606b08afdc379e47
+    ;;
+  *) echo 'Unsupported platform; stop and report compatibility' >&2; exit 1 ;;
+esac
+RELEASE_BASE="https://github.com/Really-Bad-Apps/hivemake-runner/releases/download/runner-stable-1-$PLATFORM"
+curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-$PLATFORM.manifest.json" -o manifest.json
+curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-$PLATFORM.tar.gz" -o bundle.tar.gz
+printf '%s\n' "$MANIFEST_SHA  manifest.json" "$BUNDLE_SHA  bundle.tar.gz" > SHA256SUMS
+if [[ "$PLATFORM" == darwin-arm64 ]]; then
+  shasum -a 256 --check SHA256SUMS
+else
+  sha256sum --check SHA256SUMS
+fi
 mkdir -m 700 source
-tar --extract --gzip --file bundle.tar.gz --directory source --no-same-owner
+tar -xzf bundle.tar.gz -C source
 "$UV" venv --no-config --python "$PYTHON" "$PREP/bootstrap-venv"
 "$UV" pip sync --no-config --python "$PREP/bootstrap-venv/bin/python" --offline --no-index --require-hashes --no-build --find-links "$PREP/source/wheels" "$PREP/source/requirements-runtime.txt"
 "$UV" pip check --no-config --python "$PREP/bootstrap-venv/bin/python"
@@ -344,7 +361,9 @@ prevent new work racing the idle check. Wait for active jobs, pending results an
 cancellations; never force-stop active work. If safe draining is unavailable, leave
 the installation unchanged. No database snapshot is required. Do not make a running
 worker rewrite its own grant.
-Custom adapter wrappers/flags, system units and macOS launchd are manual-only in v1.
+Custom adapter wrappers/flags and system-level services remain outside this procedure.
+The documented literal-env macOS wrapper is replaced by the generated launchd
+launcher while preserving its original environment file and installation identity.
 
 In the owner runner.yaml set `auto_update: /absolute/private/update-root`, remove the
 mutually exclusive legacy `self_upgrade` block, and retain roots, state, socket,
@@ -356,6 +375,10 @@ Create an enrollment JSON outside the new root with these fields:
 
 - `runner_id`, `uid`, `service`, `config`, `config_sha256`, `state`, `socket`, `root`:
   exact existing installation identity and canonical absolute paths.
+- On Mac add `supervisor: "launchd"` and `launchd_plist`: the exact canonical
+  `~/Library/LaunchAgents/<existing-label>.plist` path; `service` is the actual
+  existing label (for Helios, `ai.hivemake.runner`), not a systemd name.
+  On Linux omit these fields and keep the existing `.service` name.
 - `python`, `node`, `uv`: canonical absolute executable paths; supported baseline.
 - `environment`: optional original runner EnvironmentFile path. Set it to preserve
   existing Loki configuration in the independent updater; no file is changed.
@@ -393,7 +416,11 @@ requires both local files.
 Preparation rejects changes to the owner enrollment/configuration during staging and persists only the validated grant.
 
 This creates the new root, fetches and validates the selected GitHub baseline, stages it and generates units;
-it does not stop the daemon or install/enable a unit. Under the authorized idle window,
+it does not stop the daemon or install/enable a unit. Review the staged policies and
+configuration before either platform activation. **Mac owners now continue at
+[Mac activation](#mac-activation)**; do not run the systemd steps below.
+
+**Linux activation:** under the authorized idle window,
 install `units/90-hivemake-generation.conf` as that exact service's user-unit drop-in,
 retiring any conflicting `90-hivemake-upgrade.conf`; preserve the original EnvironmentFile.
 Install the generated `hivemake-update-<UUID>.service` and `.timer` in the same account's
@@ -538,50 +565,73 @@ logins or prove model policy compliance. The systemd interface is fixture-tested
 installed units have not been activated during development.
 No production host, deployment, signing secret or enrollment was changed during development.
 
-Review the exact packaging/repository inputs before rollout. The published sequence 1
-release supports Linux user-systemd only; the macOS retry path below requires its own
-platform bundle. Native launchd behavior will be established by the owner retry,
+Review the exact packaging/repository inputs before rollout. Sequence 1 has separate
+Linux user-systemd and Apple Silicon launchd bundles. Native launchd behavior will
+be established by the owner retry,
 without a separate fixture canary prerequisite. System-level units, OS sandboxing,
 automatic incompatible SQLite migrations and signing-secret provisioning remain
 outside the supported scope.
 
-## macOS launchd installation and retry
+## Mac activation
 
-The source now includes a per-user launchd backend. A **darwin-arm64 release is
-not published yet**, so the retry cannot run from the current Linux artifact.
-The publisher must first commit/push this implementation and publish the Mac
-bundle; this section will then carry its exact release URL and checksums.
-Native launchd behavior has not yet been verified: the owner’s enrollment retry
-will establish it. No separate fixture canary is required before that handoff.
-No existing Linux release assets may be replaced to add this support.
+After the common bootstrap and `prepare-enrollment` steps above, use the generated
+`units/<service>.plist` and `units/ai.hivemake.update.<runner-uuid>.plist`. Both run
+the verified bootstrap Python. The independent updater revisits recovery/scheduling
+every 60 seconds; normal feed checks retain the daily schedule.
 
-For an approved macOS enrollment, the owner enrollment JSON uses
-`"supervisor": "launchd"`, `"service": "ai.hivemake.runner"` (the actual existing
-label), and `"launchd_plist": "/Users/<account>/Library/LaunchAgents/ai.hivemake.runner.plist"`.
-Use canonical absolute paths and the actual UID; preserve runner UUID, state,
-socket, configuration, profile grants and literal environment file. Each separate
-installation has its own label, plist, root and UUID. The existing systemd JSON
-and generation authority hashes remain compatible without new fields.
+Preserve the existing plist, wrapper and original config in the private recovery
+copy prepared before changing `runner.yaml`. The old wrapper itself is not edited.
+Keep the original environment file, including credentials, logging and the owner's
+approved HOME/PATH; the CLI parses literal KEY=VALUE without shell evaluation.
+Do not copy credentials into plists or the release. macOS launchd does not source
+interactive shell startup files.
 
-`prepare-enrollment` produces a runner plist and an independent
-`ai.hivemake.update.<runner-uuid>.plist` under the enrollment root's `units/`.
-It does not install them or change services. Both use the verified bootstrap
-Python launcher; the CLI reads the enrolled environment as literal KEY=VALUE
-without shell evaluation. Include the owner's approved HOME/PATH in that file;
-launchd does not read interactive shell profiles. The updater runs every 60
-seconds to check durable recovery/scheduling; normal release checks retain their
-daily schedule. GUI login is required for both jobs after reboot.
+Under the owner-controlled idle window described above, set `ENROLLMENT` to the
+prepared root's `enrollment.json`. Run in Bash from the bootstrap environment:
 
-Owner activation, when directed to retry using the published Mac bundle:
-wait for the existing runner to be idle, preserve its existing plist/wrapper and
-config, stop its existing label, install the generated runner plist at the exact
-enrolled path and the updater plist in that account's LaunchAgents directory,
-and bootstrap both in `gui/<uid>`. Do not replace the wrapper in place or reuse
-another installation's label. Keep the prior manual installation available for
-owner recovery. If activation fails, boot out only these new jobs and restore
-the saved original plist/config; do not delete identity, SQLite/WAL or credentials.
-The update engine retains its drain, generation integrity, PID, identity,
-readiness and rollback checks. Unexpected launchctl output fails closed.
+```bash
+set -euo pipefail
+: "${ENROLLMENT:?Set the canonical prepared enrollment.json path}"
+ROOT=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["root"])' "$ENROLLMENT")
+LABEL=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["service"])' "$ENROLLMENT")
+PLIST=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["launchd_plist"])' "$ENROLLMENT")
+RUNNER_ID=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["runner_id"])' "$ENROLLMENT")
+OWNER_UID=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["uid"])' "$ENROLLMENT")
+[[ "$OWNER_UID" == "$(id -u)" ]] || { echo 'Wrong account' >&2; exit 1; }
+WORKER="ai.hivemake.update.$RUNNER_ID"
+WORKER_PLIST="$HOME/Library/LaunchAgents/$WORKER.plist"
+[[ ! -e "$WORKER_PLIST" ]] || { echo 'Updater already exists; reconcile before retry' >&2; exit 1; }
+plutil -lint "$ROOT/units/$LABEL.plist" "$ROOT/units/$WORKER.plist"
+launchctl print "gui/$OWNER_UID/$LABEL"
+# Proceed only after the original config/plist recovery copies and idle window are confirmed.
+launchctl bootout "gui/$OWNER_UID/$LABEL"
+install -m 600 "$ROOT/units/$LABEL.plist" "$PLIST"
+install -m 600 "$ROOT/units/$WORKER.plist" "$WORKER_PLIST"
+launchctl bootstrap "gui/$OWNER_UID" "$PLIST"
+launchctl print "gui/$OWNER_UID/$LABEL"
+```
+
+Verify normal runner readiness and unchanged identity before continuing. If either
+fails, use the recovery procedure below instead of starting the updater. In the
+same Bash session after that verification:
+
+```bash
+launchctl bootstrap "gui/$OWNER_UID" "$WORKER_PLIST"
+launchctl print "gui/$OWNER_UID/$WORKER"
+python -B -E -m runner.updates.cli status --enrollment "$ENROLLMENT"
+```
+
+Check passive normal startup identity, new boot/PID, agent/role inventory, generation,
+policy hashes and adapter readiness as described in the common enrollment receipt.
+CLI `status` alone is not daemon readiness. No synthetic ticket, forced update or
+rollback test is required. Report the exact failure if native launchd behavior does
+not work; do not improvise broader permissions or a different service layout.
+
+If activation fails, boot out only the newly loaded updater/runner labels, restore
+the saved original plist and original runner config, and bootstrap the original
+plist. Leave UUID, SQLite/WAL, credentials and sibling installations intact. Preserve
+the failed preparation for diagnosis; do not rerun `prepare-enrollment` over its
+existing root. GUI login is required after reboot; no linger behavior is promised.
 
 ### Native artifact and validation path
 
@@ -620,5 +670,6 @@ service state and logs without exposing credentials. Preserve the old manual
 installation until this retry succeeds. Do not claim native verification from
 Linux unit tests or require a separate fixture test before attempting enrollment.
 
-The checkout currently has no tracked CI workflows providing a native validation
-job. No native CI execution or paid resource provisioning is part of this change.
+Native build evidence: [run 48158563780](https://github.com/Really-Bad-Apps/hivemake-runner/actions/runs/48158563780),
+successful attempt 2. The manual-only workflow is in `.github/workflows/build-macos-bundle.yml`.
+It performs no release publication or host enrollment.
