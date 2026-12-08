@@ -267,15 +267,69 @@ produce one consolidated blocker, not an attempted host package-manager operatio
 
 ## One-time enrollment and migration
 
+Use a **human-driven session of the owning host agent**, outside the runner being
+changed. Identify the actual OS account/UID, runner UUID, service, config, state,
+socket, EnvironmentFile and agent/profile mappings before touching files. Do not
+infer ownership from a hostname or assume `/home/foo`; enroll each installation
+separately. Preserve role bindings, identity, credentials, SQLite/WAL and owner
+restrictions. This procedure supports Linux user-systemd with standard adapters;
+stop with a compatibility report for other layouts rather than adapting them silently.
+
+### Bootstrap the published auto-update release
+
+Existing checkouts may not contain `runner.updates`. First obtain the verified
+[stable sequence 1 release](https://github.com/Really-Bad-Apps/hivemake-runner/releases/tag/runner-stable-1-linux-x86_64),
+source `75b9a93149da28b90a442d1d4f4e1502f8c44234`. Its prerequisites are Linux x86-64,
+an already-installed Python **3.12**, Node **24** and uv. This is a Python runtime,
+adapter and policy bundle, not a standalone native executable. No signing keys or
+GitHub credentials are needed for this public release.
+
+As the identified account, set `PREP` to a new canonical absolute private directory
+in its owned tree, `PYTHON` to its verified canonical Python 3.12 executable and
+`UV` to its canonical uv executable. This prepares tooling without changing a service:
+
+```bash
+set -euo pipefail
+umask 077
+: "${PREP:?Set a new private absolute preparation directory}"
+: "${PYTHON:?Set the verified canonical Python 3.12 executable}"
+: "${UV:?Set the canonical uv executable}"
+mkdir -m 700 "$PREP"
+cd "$PREP"
+RELEASE_BASE=https://github.com/Really-Bad-Apps/hivemake-runner/releases/download/runner-stable-1-linux-x86_64
+curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-linux-x86_64.manifest.json" -o manifest.json
+curl --fail --location --proto '=https' --proto-redir '=https' --max-time 300 "$RELEASE_BASE/hivemake-stable-linux-x86_64.tar.gz" -o bundle.tar.gz
+printf '%s\n' '56af7ad29c981df9441f0722aa5de1066121b69fb09c1ce0ef97889bf6ace887  manifest.json' 'bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85  bundle.tar.gz' | sha256sum --check
+mkdir -m 700 source
+tar --extract --gzip --file bundle.tar.gz --directory source --no-same-owner
+"$UV" venv --no-config --python "$PYTHON" "$PREP/bootstrap-venv"
+"$UV" pip sync --no-config --python "$PREP/bootstrap-venv/bin/python" --offline --no-index --require-hashes --no-build --find-links "$PREP/source/wheels" "$PREP/source/requirements-runtime.txt"
+"$UV" pip check --no-config --python "$PREP/bootstrap-venv/bin/python"
+cd "$PREP/source"
+source "$PREP/bootstrap-venv/bin/activate"
+```
+
+The exact archive above was checked for inventory, paths, links and checksums before
+publication; do not extract if either checksum fails. Continue below from this
+prepared source/venv. The guide is maintained in GitHub; the release bundle does not
+contain later documentation edits.
+
+### Preserve scope, prepare enrollment and activate
+
 An owner-authorized installation session must first establish a real idle window,
 inspect the exact user unit/PID, preserve its environment file/logging, reconcile the
 current profile restrictions and prepare a backup of changed configuration files.
-No database snapshot is required. Do not make a running worker rewrite its own grant.
+Use supported admission/drain controls or an owner-managed maintenance window to
+prevent new work racing the idle check. Wait for active jobs, pending results and
+cancellations; never force-stop active work. If safe draining is unavailable, leave
+the installation unchanged. No database snapshot is required. Do not make a running
+worker rewrite its own grant.
 Custom adapter wrappers/flags, system units and macOS launchd are manual-only in v1.
 
 In the owner runner.yaml set `auto_update: /absolute/private/update-root`, remove the
 mutually exclusive legacy `self_upgrade` block, and retain roots, state, socket,
-timeouts, mappings and all unrelated settings. Calculate the original config's SHA-256.
+timeouts, mappings and all unrelated settings. Calculate this resulting owner
+config's SHA-256 after those edits.
 The CLI validates that digest and refuses subsequent silent configuration drift.
 
 Create an enrollment JSON outside the new root with these fields:
@@ -289,7 +343,7 @@ Create an enrollment JSON outside the new root with these fields:
   Omit `keys`; `trust: "github"` is optional. Existing signed enrollments retain their keys.
 - `github_token_env`: optional explicit token environment variable name; omit for public anonymous access.
 - `profiles`: exact original profile-name map, each with capabilities, values, resources
-  and restrictions. Use empty resources only when no explicit resource requirement is
+  and restrictions; follow [Versioned policies and permission boundaries](#versioned-policies-and-permission-boundaries). Use empty resources only when no explicit resource requirement is
   needed; preserve actual host scope in values and restrictions.
 - `enabled: true` for standing automatic authority; false prepares a held installation.
 - `pin: null`, `protocol: 1`, `same_account_trust_acknowledged: true`.
@@ -302,14 +356,19 @@ For example, a read-only profile grant is:
 ```
 
 ```
-python -m runner.updates.cli prepare-enrollment --enrollment /absolute/owner-enrollment.json
+python -B -E -m runner.updates.cli prepare-enrollment --enrollment /absolute/owner-enrollment.json \
+  --manifest "$PREP/manifest.json" --bundle "$PREP/bundle.tar.gz"
 ```
 
 Use a baseline containing GitHub source support for new GitHub enrollments. An older
 bootstrap that cannot parse this source/auth configuration needs an owner-authorized
 bootstrap migration, not an in-place edit of its trust metadata.
 
-Optional cached --manifest/--bundle inputs still require matching live repository metadata. Signed legacy enrollment requires both local files.
+The cached manifest/bundle above still require matching live repository metadata.
+If a newer release supersedes the pinned baseline, stop and reconcile that release
+before proceeding; do not silently change the expected hashes. Omitting these optional
+inputs selects/downloads the current eligible release. Signed legacy enrollment
+requires both local files.
 
 Preparation rejects changes to the owner enrollment/configuration during staging and persists only the validated grant.
 
@@ -318,10 +377,24 @@ it does not stop the daemon or install/enable a unit. Under the authorized idle 
 install `units/90-hivemake-generation.conf` as that exact service's user-unit drop-in,
 retiring any conflicting `90-hivemake-upgrade.conf`; preserve the original EnvironmentFile.
 Install the generated `hivemake-update-<UUID>.service` and `.timer` in the same account's
-user-unit directory, daemon-reload, start the runner and enable/start the timer. Verify
-its normal startup identity and generation. Ensure the user manager survives logout and
+user-unit directory. Review staged rendered policies, config and units against the
+owner grant before activation; profile names must match published policies/<name>.json.
+Do not broaden grants or discard custom restrictions to make a profile fit. During
+the established idle window, daemon-reload, restart only the exact enrolled service
+and enable/start its timer. If startup fails, restore the saved prior config/unit
+layout without replacing durable state; never leave a broken service unnecessarily.
+Verify passive normal startup identity and generation. Ensure the user manager survives logout and
 starts at boot (owner-installed linger where needed). The units are independent, with
 no PartOf/BindsTo relationship to the runner. Do not enable them for a sibling installation.
+
+For the enrollment receipt, read normal journal/service status and the local GET
+`/update-maintenance` status without submitting work. Record new boot/PID, unchanged
+UUID and agent/role inventory, expected generation and effective-policy hashes,
+normal adapter readiness, no active maintenance transaction, active independent timer
+and `schedule.json` next_check. CLI `status` alone is not daemon readiness evidence.
+No synthetic tickets, forced updates/rollback, `tick --now`, production tests,
+migrations or indexing are part of this procedure. Report any exact compatibility
+or idle-window blocker. Ordinary compatible updates then run under standing authority.
 
 The timer checks local recovery every minute; only the durable daily deadline permits
 release network traffic. The timer bootstrap delegates normal checks to the current generation’s worker, so
