@@ -1,11 +1,13 @@
 """Timer entry point: daily idle checks with durable bounded backoff and recovery."""
 
+import asyncio
 import secrets
 import time
 from pathlib import Path
 
 from .bundle import download, stage, validate_owner
 from .engine import Engine
+from .github import GitHub
 from .manifest import MAX_MANIFEST, accept, trusted_keys, verify
 from .models import ACTIVE, Enrollment, Receipt, UpdateError
 from .state import current, emit, installation_lock, save, schedule, transaction
@@ -62,8 +64,29 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             state.next_check = now + next_delay(state.failures)
             save(root / "schedule.json", state)  # reserve daily check before network I/O
             manifest_path.unlink(missing_ok=True)
-            await download(owner.feed, manifest_path, MAX_MANIFEST)
+            github = GitHub(owner) if owner.feed.startswith("github://") else None
+            release = None
+            if github:
+                async with asyncio.timeout(300):
+                    release = await github.discover(owner, manifest_path)
+                if release is None:
+                    state.failures = 0
+                    state.next_check = now + next_delay(0)
+                    save(root / "schedule.json", state)
+                    emit(
+                        owner,
+                        Receipt(owner.runner_id, "feed", "deferred", "no_eligible_release", now),
+                    )
+                    return
+            else:
+                await download(owner.feed, manifest_path, MAX_MANIFEST)
             manifest = verify(manifest_path.read_bytes(), trusted_keys(owner, state))
+            if release and manifest.url != release.bundle_url:
+                raise UpdateError("github_bundle_binding_mismatch")
+            if release and (
+                manifest.sequence != release.sequence or manifest.size != release.bundle_size
+            ):
+                raise UpdateError("github_metadata_mismatch")
             accept(manifest, owner, state)
             save(root / "schedule.json", state)
             release_id = manifest.sha256
@@ -82,7 +105,10 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
                 save(root / "schedule.json", state)
                 return
             bundle_path.unlink(missing_ok=True)
-            await download(manifest.url, bundle_path, manifest.size)
+            if github and release:
+                await github.asset(release.bundle_id, bundle_path, manifest.size)
+            else:
+                await download(manifest.url, bundle_path, manifest.size)
             await stage(bundle_path, manifest, owner)
             # Owner disable/pin/authority changes during download take effect before reservation.
             latest = Enrollment.load(enrollment_path)
@@ -103,6 +129,7 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
             transient = reason in {
                 "download_unavailable",
+                "github_rate_limited",
                 "TimeoutError",
                 "ClientConnectorError",
                 "ClientConnectionError",

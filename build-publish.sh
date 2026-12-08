@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline release packaging entry point. Publication is a separately authorized operation.
+# Signed GitHub release packaging; publication requires explicit --publish.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -f .venv/bin/activate ]]; then
@@ -7,5 +7,5 @@ if [[ -f .venv/bin/activate ]]; then
 else
   source bin/activate
 fi
-# No key generation, network access, uploads, tags, commits or host mutations.
+# Default is local packaging. --publish explicitly authorizes release upload/promotion.
 exec python -m runner.updates.pack "$@"

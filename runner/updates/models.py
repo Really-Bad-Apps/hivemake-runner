@@ -11,6 +11,7 @@ from uuid import UUID
 PROTOCOL = 1
 STATE_FORMAT = 1
 TOKEN = re.compile(r"[a-zA-Z0-9_.-]{1,100}")
+GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}")
 HEX = re.compile(r"[a-f0-9]{64}")
 ACTIVE = {"draining", "stopping", "switched", "verifying", "restoring", "needs_attention"}
 
@@ -99,6 +100,7 @@ class Enrollment:
     pin: str | None = None
     protocol: int = PROTOCOL
     same_account_trust_acknowledged: bool = False
+    github_token_env: str | None = None
 
     def __post_init__(self) -> None:
         if str(UUID(self.runner_id)) != self.runner_id:
@@ -128,7 +130,15 @@ class Enrollment:
             or (self.pin is not None and not HEX.fullmatch(self.pin))
         ):
             raise UpdateError("invalid_enrollment")
-        https_url(self.feed)
+        if self.github_token_env is not None and not re.fullmatch(
+            r"[A-Z_][A-Z0-9_]*", self.github_token_env
+        ):
+            raise UpdateError("invalid_github_token_env")
+        if self.feed.startswith("github://"):
+            if not GITHUB_REPOSITORY.fullmatch(self.feed.removeprefix("github://")):
+                raise UpdateError("invalid_github_repository")
+        else:
+            https_url(self.feed)
 
     @classmethod
     def load(cls, path: Path) -> "Enrollment":
@@ -138,7 +148,7 @@ class Enrollment:
 
     def authority_hash(self) -> str:
         data = asdict(self)
-        for key in ("enabled", "pin", "feed", "channel", "keys"):
+        for key in ("enabled", "pin", "feed", "channel", "keys", "github_token_env"):
             data.pop(key)
         return digest(canonical(data))
 

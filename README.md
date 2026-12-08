@@ -307,3 +307,5 @@ scope stays separate; genuine expansions produce consolidated release-level repo
 See [AUTO_UPDATES.md](docs/AUTO_UPDATES.md) for packaging, enrollment, controls, recovery,
 report collection and the explicit same-account trust/monitoring limitations.
 Nothing is enrolled or restarted by installing this code.
+
+Normal automatic-update discovery uses GitHub Releases (`feed: github://Really-Bad-Apps/hivemake-runner`). Public downloads need no runner credentials. `build-publish.sh` packages signed assets; only explicit `--publish` uploads and publishes them. Git push alone never updates runners. See [automatic updates](docs/AUTO_UPDATES.md) for optional scoped authentication and publication controls.

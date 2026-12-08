@@ -9,6 +9,7 @@ import shutil
 import sys
 import time
 import zipfile
+from dataclasses import replace
 from importlib.metadata import distributions
 from pathlib import Path
 from uuid import uuid4
@@ -18,7 +19,7 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from runner.updates import bundle, cli, worker
+from runner.updates import bundle, cli, github, worker
 from runner.updates.bundle import file_hash, stage
 from runner.updates.engine import Engine, Supervisor
 from runner.updates.manifest import sign, verify
@@ -171,8 +172,9 @@ class LocalSupervisor(Supervisor):
         return ""
 
 
+@pytest.mark.parametrize("source", ["legacy", "github"])
 async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
-    tmp_path, offline_wheels, monkeypatch
+    tmp_path, offline_wheels, monkeypatch, source
 ):
     # Stage and run actual daemon code in fresh offline environments. Node startup
     # prerequisite is fixture-controlled; no provider adapter sessions are launched.
@@ -233,6 +235,8 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         enabled=True,
         same_account_trust_acknowledged=True,
     )
+    if source == "github":
+        owner = replace(owner, feed="github://org/repo")
     save(root / "enrollment.json", owner)
     save(root / "schedule.json", Schedule())
     await stage(archive1, manifest1, owner)
@@ -270,6 +274,45 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         def local_engine(enrollment):
             return Engine(enrollment, supervisor)
 
+        if source == "github":
+            names = github.asset_names("stable", manifest2.platform)
+            manifest2 = replace(
+                manifest2,
+                url=f"https://github.com/org/repo/releases/download/runner-stable-2-{manifest2.platform}/{names[1]}",
+            )
+
+            async def local_github_fetch(client, url, destination, limit, *, binary=False):
+                if "/releases?" in url:
+                    content = json.dumps(
+                        [
+                            {
+                                "draft": False,
+                                "prerelease": False,
+                                "tag_name": f"runner-stable-2-{manifest2.platform}",
+                                "assets": [
+                                    {
+                                        "id": i + 1,
+                                        "name": name,
+                                        "state": "uploaded",
+                                        "size": len(sign(manifest2, key, "fixture"))
+                                        if i == 0
+                                        else manifest2.size,
+                                    }
+                                    for i, name in enumerate(names)
+                                ],
+                            }
+                        ]
+                    ).encode()
+                elif url.endswith("/assets/1"):
+                    content = sign(manifest2, key, "fixture")
+                elif url.endswith("/assets/2"):
+                    content = archive2.read_bytes()
+                else:
+                    pytest.fail("Unexpected GitHub URL")
+                assert len(content) <= limit
+                destination.write_bytes(content)
+
+            monkeypatch.setattr(github.GitHub, "fetch", local_github_fetch)
         monkeypatch.setattr(worker, "download", local_download)
         monkeypatch.setattr(worker, "Engine", local_engine)
         await worker.tick(root / "enrollment.json")

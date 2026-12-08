@@ -1,19 +1,23 @@
-"""Offline signed bundle packer; never publishes, fetches packages or creates signing keys."""
+"""Signed GitHub bundle packer; publication requires explicit --publish."""
 
 import argparse
 import base64
 import gzip
 import json
 import os
+import re
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .bundle import file_hash, safe_name
-from .manifest import sign
+from .github import REPOSITORY, asset_names
+from .manifest import sign, verify
 from .models import FileEntry, Manifest, UpdateError, digest
+from .publication import publish
 
 REQUIRED = {
     "source.json",
@@ -82,14 +86,47 @@ def archive_payload(payload: Path, output: Path) -> dict[str, FileEntry]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--payload", type=Path, required=True)
-    parser.add_argument("--metadata", type=Path, required=True)
+    parser.add_argument("--payload", type=Path)
+    parser.add_argument("--metadata", type=Path)
     parser.add_argument(
         "--key", type=Path, required=True, help="Existing base64 raw Ed25519 private key"
     )
-    parser.add_argument("--key-id", required=True)
+    parser.add_argument("--key-id")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--github-repo", default="Really-Bad-Apps/hivemake-runner")
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="Explicitly create and publish a GitHub Release using publisher gh authentication",
+    )
+    parser.add_argument(
+        "--resume-manifest",
+        type=Path,
+        help="Verify and resume publication of existing signed assets; requires --publish",
+    )
     args = parser.parse_args()
+    if not REPOSITORY.fullmatch(args.github_repo):
+        raise UpdateError("invalid_github_repository")
+    key = Ed25519PrivateKey.from_private_bytes(
+        base64.b64decode(args.key.read_bytes().strip(), validate=True)
+    )
+    if args.resume_manifest:
+        if not args.publish:
+            raise UpdateError("resume_requires_publish")
+        envelope = json.loads(args.resume_manifest.read_bytes())
+        public = base64.b64encode(
+            key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+        ).decode()
+        manifest = verify(args.resume_manifest.read_bytes(), {envelope["key_id"]: public})
+        expected = args.output / asset_names(manifest.channel, manifest.platform)[0]
+        if args.resume_manifest.resolve() != expected.resolve():
+            raise UpdateError("resume_manifest_path_mismatch")
+        publish(args.github_repo, manifest, args.output, resume=True)
+        return
+    if not args.payload or not args.metadata or not args.key_id:
+        raise UpdateError("packaging_arguments_required")
     os.umask(0o077)
     args.output.mkdir(mode=0o700)
     archive = args.output / "bundle.tar.gz"
@@ -100,13 +137,20 @@ def main() -> None:
         sha256=file_hash(archive),
         size=archive.stat().st_size,
     )
+    # One release per channel/sequence/platform; no main-commit update trigger.
+    tag = f"runner-{data['channel']}-{data['sequence']}-{data['platform']}"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", tag):
+        raise UpdateError("invalid_github_tag")
+    manifest_name, bundle_name = asset_names(data["channel"], data["platform"])
+    data["url"] = f"https://github.com/{args.github_repo}/releases/download/{tag}/{bundle_name}"
     manifest = Manifest.parse(data)
     if json.loads((args.payload / "source.json").read_text())["revision"] != manifest.revision:
         raise UpdateError("source_revision_mismatch")
-    key = Ed25519PrivateKey.from_private_bytes(
-        base64.b64decode(args.key.read_bytes(), validate=True)
-    )
-    (args.output / "manifest.json").write_bytes(sign(manifest, key, args.key_id))
+    signed = args.output / manifest_name
+    signed.write_bytes(sign(manifest, key, args.key_id))
+    archive.rename(args.output / bundle_name)
+    if args.publish:
+        publish(args.github_repo, manifest, args.output)
     print(json.dumps({"release": manifest.sha256, "sequence": manifest.sequence}))
 
 
