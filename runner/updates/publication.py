@@ -50,7 +50,11 @@ def ensure_tag(repo: str, manifest: Manifest, tag: str) -> None:
 
 def assets_match(remote: dict, output: Path, names: tuple[str, str]) -> list[str]:
     assets = remote.get("assets")
-    if not isinstance(assets, list) or len({a["name"] for a in assets}) != len(assets):
+    if (
+        not isinstance(assets, list)
+        or not all(isinstance(a, dict) and isinstance(a.get("name"), str) for a in assets)
+        or len({a["name"] for a in assets}) != len(assets)
+    ):
         raise UpdateError("github_publication_assets_invalid")
     if any(a["name"] not in names for a in assets):
         raise UpdateError("github_publication_assets_invalid")
@@ -97,7 +101,7 @@ def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False
                 "--title",
                 tag,
                 "--notes",
-                "Signed HiveMake runtime, adapters and policies.",
+                "HiveMake runtime, adapters and policies.",
                 "--draft",
                 str(output / names[0]),
                 str(archive),
@@ -105,7 +109,8 @@ def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False
         )
     remote = json.loads(gh(["api", f"repos/{repo}/releases/tags/{tag}"]))
     if (
-        remote.get("tag_name") != tag
+        not isinstance(remote, dict)
+        or remote.get("tag_name") != tag
         or remote.get("prerelease") is not False
         or type(remote.get("draft")) is not bool
     ):
@@ -119,7 +124,9 @@ def publish(repo: str, manifest: Manifest, output: Path, *, resume: bool = False
         gh(["release", "upload", tag, "--repo", repo, *[str(output / name) for name in missing]])
     checked = json.loads(gh(["api", f"repos/{repo}/releases/tags/{tag}"]))
     if (
-        assets_match(checked, output, names)
+        not isinstance(checked, dict)
+        or checked.get("tag_name") != tag
+        or assets_match(checked, output, names)
         or checked.get("draft") is not True
         or checked.get("prerelease") is not False
     ):

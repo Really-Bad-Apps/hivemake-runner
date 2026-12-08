@@ -80,7 +80,13 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
                     return
             else:
                 await download(owner.feed, manifest_path, MAX_MANIFEST)
-            manifest = verify(manifest_path.read_bytes(), trusted_keys(owner, state))
+            if owner.trust == "github":
+                if github is None or release is None:
+                    raise UpdateError("github_provenance_required")
+                async with asyncio.timeout(300):
+                    manifest = await github.metadata(release, manifest_path)
+            else:
+                manifest = verify(manifest_path.read_bytes(), trusted_keys(owner, state))
             if release and manifest.url != release.bundle_url:
                 raise UpdateError("github_bundle_binding_mismatch")
             if release and (

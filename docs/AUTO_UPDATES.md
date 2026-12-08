@@ -2,12 +2,12 @@
 
 Implementation authorization: Jason, b993035b-fe78-4fa9-b121-98a88be0c496.
 Automation decision: f8c3e292-6e10-4a34-9b46-46c80adeca5c. One-time owner enrollment
-provides standing authority for compatible signed runtime, adapter and vendor-policy
+provides standing authority for compatible repository-trusted runtime, adapter and vendor-policy
 updates, idle deferral, retries and safe rollback. Routine updates never create
 HiveMake tickets, ask a model for permission, or require per-host approval.
 
 This implementation is opt-in. Merely installing its code enrolls nothing. Current
-installation/deployment holds are unaffected. Publishing, provisioning signing keys,
+installation/deployment holds are unaffected. Publishing releases and
 installing units and enrolling any real host remain separately authorized operations.
 
 ## Layout and trust
@@ -54,28 +54,44 @@ requires `same_account_trust_acknowledged: true`. Files are private (0700 direct
 filesystem access can modify its enrollment/code. This is not a model-resistant sandbox.
 There is no sudo, root service manager or arbitrary remotely supplied command facility.
 Use a separately protected updater account/permission broker in a later design if OS
-isolation from the runner account becomes necessary. Signed publisher code is trusted
-code; no signature system can make a malicious trusted publisher harmless.
+isolation from the runner account becomes necessary. Repository publisher code is trusted code; checksums cannot make a malicious trusted publisher harmless.
 
-The owner key is an Ed25519 **public** key, base64 raw 32 bytes, bootstrapped through an
-owner-controlled channel. Signing secrets never go to hosts. The envelope signs exact
-canonical UTF-8 JSON bytes (sorted keys, compact separators, no NaN) carried as base64.
-GitHub Releases is the normal source. GitHub API requests use HTTPS; asset redirects
-are bounded to approved GitHub asset hosts and receive no Authorization header.
-Legacy direct HTTPS feeds still reject redirects. Every file/link is listed
-and hashed in the signed manifest; the tar.gz itself has a signed SHA-256 and byte count.
+Jason's accepted trust decision (ae7bdb58-6561-42ec-952b-6f4e60781595): **GitHub access trust is enough**.
+Normal enrollment explicitly names `feed: "github://Really-Bad-Apps/hivemake-runner"`;
+omit `keys` (and optionally set `trust: "github"`). No signing key or public-key
+provisioning is required for packaging, publication, enrollment or updates.
+The trusted boundary is that repository's publisher access and HTTPS GitHub API/asset
+provenance. The canonical manifest's exact size and SHA-256 must match GitHub asset
+metadata; its bundle hash/size must match the selected bundle asset. The release tag
+must resolve to the manifest's exact source SHA. Missing GitHub digests fail closed.
+SHA-256 supplies integrity relative to trusted GitHub metadata, **not independent
+publisher authentication**. Compromise of repository write access can publish trusted code.
+Asset redirects are bounded to approved GitHub asset hosts and receive no Authorization
+header. Every file/link is inventoried and hashed; the archive has a SHA-256 and byte count.
+
+Existing nonempty `keys` configurations infer `trust: "signed"` and continue requiring
+Ed25519 signatures; no unsigned fallback exists. Generic HTTPS feeds remain signed-only
+and reject redirects. Signed mode retains canonical envelope verification and trusted
+key rotation/revocation. Explicit `--key`/`--key-id` packaging supports these installations.
+An unsigned release will not update a signed installation. Changing trust mode or
+repository requires owner-authorized baseline/bootstrap migration, preserving the
+accepted sequence floor; deleting keys or resetting schedule state is not a migration.
+Existing signed authority hashes and serialized state remain backward-compatible.
+New GitHub generations bind repository identity into authority hashes and durable trust
+state. Use a baseline containing this keyless implementation for new enrollment.
+
 Extraction rejects duplicates, missing/unlisted members, traversal, special/hard-link
 files, reserved generation paths and escaping symlinks. Downloads and expanded sizes
-are bounded. The receiver binds source.json to the signed source revision. A local
+are bounded. The receiver binds source.json to the declared source revision. A local
 prepared-tree seal detects changed source, installed dependencies, config, permissions
 and symlink targets before reuse/launch/rollback. This seal detects accidental drift;
 it is not an independent trust boundary against the same OS account. Cached generations
-recheck the signed compatibility contract and current Python/Node prerequisites.
+recheck the release compatibility contract and current Python/Node prerequisites.
 
 Channel, platform, Python minor/Node major, update protocol, policy schema and SQLite
-compatibility are checked before stop. A monotonic signed sequence prevents replay;
+compatibility are checked before stop. A monotonic release sequence prevents replay;
 a sequence cannot be reused for different metadata. Expired metadata leaves the current
-installation running. Signing-key rotation/revocation is carried in a manifest signed
+installation running. In retained signed mode, signing-key rotation/revocation is carried in a manifest signed
 by an already trusted, unrevoked key. Revoking all keys fails closed. Normal rollback
 only restores the transaction's recorded previous generation; it never lowers the
 highest accepted feed sequence. Invalid rotations leave trust/sequence state unchanged;
@@ -107,11 +123,11 @@ before stop. Owner values and restrictions are never rewritten by a release. Pro
 names/role references remain the same. No agent markers, remote bindings or autonomy
 flags are changed. A scope addition reports the missing capability identifiers; a
 resource addition is reported as `<capability>:resource-scope` without exposing private
-paths. Consult the signed manifest/policy diff for the exact resource delta.
+paths. Consult the release manifest/policy diff for the exact resource delta.
 
 A new policy hash is normal: wording, outcome reporting and procedure corrections
 within the grant update without approval. The release publisher reviews semantic
-consistency once and signs the capability classification. Receivers do not ask every
+consistency once and publishes the capability classification. Receivers do not ask every
 host to reread prose. Required expansions hold the affected bundle; optional additions
 stay disabled. No runtime claims that a JSON schema proves a model obeys Markdown.
 For new operation classes, use new capability IDs/sections, not a silently broadened
@@ -128,19 +144,19 @@ pinned requirements, including wheels built from the exact private Git SHAs. Sup
 `wheels/provenance.json` mapping private normalized package names to their exact
 `git+https://...@<40-character-SHA>` requirement. This is publisher evidence, not a
 cryptographic proof that a wheel was built honestly. The payload builder checks names,
-versions and exact Git references against requirements.txt. The signed inventory binds
+versions and exact Git references against requirements.txt. The checksummed inventory binds
 the supplied wheel bytes. Never package source credentials or authenticated URLs.
 
 Prepare adapters using the repository's pinned `npm ci --ignore-scripts` procedure on
 the publisher machine. The node_modules tree, package.json and package-lock.json are
-signed together. Review/test that tree against its lock before signing (including
-platform-native dependencies); a file signature does not reproduce npm's resolver.
+inventoried together. Review/test that tree against its lock before publication (including
+platform-native dependencies); a file checksum does not reproduce npm's resolver.
 
 ```
 python -m runner.updates.payload --source /absolute/reviewed-checkout \
   --wheels /absolute/reviewed-wheels --output /absolute/new-payload
 ./build-publish.sh --payload /absolute/new-payload --metadata /absolute/metadata.json \
-  --key /absolute/existing-private-key --key-id release-1 --output /absolute/new-output
+  --output /absolute/new-output
 ```
 
 The repository build-publish.sh packages for GitHub Releases by default. It emits
@@ -155,24 +171,23 @@ append `--publish` to the same build-publish.sh command. The script uses the pub
 `gh` authentication, verifies/creates a tag at the exact source SHA, creates a draft
 with both assets, checks GitHub-reported asset sizes and SHA-256 digests, then publishes
 it and promotes GitHub's latest marker. Publication failure stops the script; it never overwrites an
-existing release or asset. An interrupted upload can leave a draft. Resume the exact existing signed files through
+existing release or asset. An interrupted upload can leave a draft. Resume the exact existing release files through
 the same script (after release authorization):
 
 ```
 ./build-publish.sh --publish --github-repo Really-Bad-Apps/hivemake-runner \
-  --output /absolute/existing-output --key /absolute/existing-private-key \
+  --output /absolute/existing-output \
   --resume-manifest /absolute/existing-output/hivemake-stable-linux-x86_64.manifest.json
 ```
 
-Resume verifies the existing signature/local bundle, tag SHA and every existing remote
+Resume verifies the existing canonical metadata/local bundle, tag SHA and every existing remote
 asset digest/size. It uploads only missing assets; mismatches, incomplete starter assets
 or unavailable digests fail closed for publisher investigation. It never deletes or
 clobbers assets. An already published identical release is a no-op; a published
 incomplete release is an error. Serialize publication per tag. This tooling does not
 provision GitHub repository immutability settings: authorized repository writers can
-still mutate mutable releases outside it. Signature/sequence checks on runners remain
-the trust boundary. Expired manifests are refused for publication.
-Publisher write credentials and signing keys never belong on runners. Publishing a
+still mutate mutable releases outside it. Repository access, HTTPS provenance and persisted sequence checks are the trust boundary. Expired manifests are refused for publication.
+Publisher write credentials never belong on runners. Publishing a
 release is distinct from pushing commits or tags; Git push alone triggers no update.
 
 Discovery uses `feed: "github://Really-Bad-Apps/hivemake-runner"` in enrollment and the
@@ -183,16 +198,16 @@ not decide the update. The highest matching release must have exactly the two re
 uploaded assets with valid IDs and sizes; a broken newest release fails closed rather
 than silently choosing an older one. Pagination
 is bounded to 1,000 entries, with an explicit blocker on overflow. No matching release
-is a quiet daily deferral. The selected signed manifest must bind the exact repository,
-tag and bundle filename. Signed sequence and bundle size must match GitHub metadata;
-its signature, expiry, sequence, platform and checksum checks
+is a quiet daily deferral. The selected manifest must bind the exact repository,
+tag and bundle filename. Manifest sequence and bundle size must match GitHub metadata;
+its GitHub digest/source binding, expiry, sequence, platform and checksum checks
 remain mandatory. Discovery and each complete redirect/download operation have a 300-second outer
 deadline, rather than a fresh budget per redirect. Byte limits apply to identity-encoded
 response bytes; automatic HTTP decompression and cookies are disabled. Recognized rate
 limits defer with daily backoff and become actionable after three failed attempts.
 GitHub's latest marker, release title and commit order cannot bypass
-these checks. An invalid selected signed release fails closed instead of falling back
-to potentially stale metadata. Existing direct HTTPS enrollment remains supported.
+these checks. An invalid selected release fails closed instead of falling back
+to potentially stale metadata. Existing direct HTTPS enrollment remains supported only with signatures.
 
 ### Runner read access
 
@@ -270,8 +285,8 @@ Create an enrollment JSON outside the new root with these fields:
 - `python`, `node`, `uv`: canonical absolute executable paths; supported baseline.
 - `environment`: optional original runner EnvironmentFile path. Set it to preserve
   existing Loki configuration in the independent updater; no file is changed.
-- `feed`, `channel`, `keys`: normally `github://Really-Bad-Apps/hivemake-runner`,
-  `stable`, and the owner-trusted key-ID/public-key map.
+- `feed`, `channel`: explicitly `github://Really-Bad-Apps/hivemake-runner` and `stable`.
+  Omit `keys`; `trust: "github"` is optional. Existing signed enrollments retain their keys.
 - `github_token_env`: optional explicit token environment variable name; omit for public anonymous access.
 - `profiles`: exact original profile-name map, each with capabilities, values, resources
   and restrictions. Use empty resources only when no explicit resource requirement is
@@ -287,16 +302,18 @@ For example, a read-only profile grant is:
 ```
 
 ```
-python -m runner.updates.cli prepare-enrollment --enrollment /absolute/owner-enrollment.json \
-  --manifest /absolute/hivemake-stable-linux-x86_64.manifest.json \
-  --bundle /absolute/hivemake-stable-linux-x86_64.tar.gz
+python -m runner.updates.cli prepare-enrollment --enrollment /absolute/owner-enrollment.json
 ```
 
 Use a baseline containing GitHub source support for new GitHub enrollments. An older
 bootstrap that cannot parse this source/auth configuration needs an owner-authorized
 bootstrap migration, not an in-place edit of its trust metadata.
 
-This creates the new root, stages/validates the signed baseline and generates units;
+Optional cached --manifest/--bundle inputs still require matching live repository metadata. Signed legacy enrollment requires both local files.
+
+Preparation rejects changes to the owner enrollment/configuration during staging and persists only the validated grant.
+
+This creates the new root, fetches and validates the selected GitHub baseline, stages it and generates units;
 it does not stop the daemon or install/enable a unit. Under the authorized idle window,
 install `units/90-hivemake-generation.conf` as that exact service's user-unit drop-in,
 retiring any conflicting `90-hivemake-upgrade.conf`; preserve the original EnvironmentFile.
@@ -342,7 +359,7 @@ an external outage must not force a healthy local runner into a rollback loop.
 A normal candidate failure restores runtime/config/policies together and quarantines
 that candidate; durable SQLite execution history is never restored from a snapshot.
 V1 accepts only state format 1 read/write compatibility, with no automatic incompatible
-migration. The signed compatibility assertion still needs publisher regression tests.
+migration. The publisher compatibility assertion still needs publisher regression tests.
 
 After a worker crash or reboot, the independent timer consults the journal. Pre-stop
 intent releases admission; stop/switch/verify/restoring intent restores the recorded
@@ -414,12 +431,12 @@ cannot retrieve a stopped daemon’s receipt. This is an explicit monitoring lim
 
 ## Local validation and rollout limits
 
-Tests use ephemeral signing keys, offline wheel fixtures, temporary state, fake
+Tests cover keyless GitHub enrollment and retained signed mode with ephemeral keys, offline wheel fixtures, temporary state, fake
 supervisors and disposable standalone daemon processes. They cover signature tamper,
 replay/expiry/rotation, archive integrity/path escape, policy subsets, two-installation
 locks, idle/drain/disable races, startup/rollback failure, crash journal phases, SQLite
 preservation, real offline staging and policy switching, and report deduplication for
-40 hosts. The integration path runs the daily worker, signed fixture feed, actual offline
+40 hosts. The integration path runs the daily worker, keyless GitHub and signed fixture feeds, actual offline
 installation, generation launcher, daemon readiness and operator rollback/pinning.
 Review regressions inject interruption after actual durable journal writes, reject
 changed cached contracts/contents and service bindings, exercise missing/corrupt trust
@@ -428,7 +445,7 @@ logins or prove model policy compliance. The systemd interface is fixture-tested
 installed units have not been activated during development.
 No production host, deployment, signing secret or enrollment was changed during development.
 
-Before rollout, review the exact packaging/signing inputs, exercise the installed user
+Before rollout, review the exact packaging/repository inputs, exercise the installed user
 units in an authorized local canary and separately authorize any production activity.
 The initial supported path is Linux user-systemd with standard adapters. macOS/system
 units, native binary packaging, OS sandboxing, automatic incompatible SQLite migrations

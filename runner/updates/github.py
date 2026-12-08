@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from .manifest import MAX_MANIFEST
-from .models import GITHUB_REPOSITORY, Enrollment, UpdateError, https_url
+from .manifest import MAX_MANIFEST, parse_github
+from .models import GITHUB_REPOSITORY, Enrollment, Manifest, UpdateError, digest, https_url
 
 REPOSITORY = GITHUB_REPOSITORY
 
@@ -37,6 +37,9 @@ class Release:
     bundle_url: str
     sequence: int = 0
     bundle_size: int = 0
+    manifest_size: int = 0
+    manifest_digest: str | None = None
+    bundle_digest: str | None = None
 
 
 class GitHub:
@@ -195,4 +198,36 @@ class GitHub:
             f"https://github.com/{self.repo}/releases/download/{tag}/{names[1]}",
             sequence,
             mapped[names[1]]["size"],
+            mapped[names[0]]["size"],
+            mapped[names[0]].get("digest"),
+            mapped[names[1]].get("digest"),
         )
+
+    async def metadata(self, release: Release, path: Path) -> Manifest:
+        content = path.read_bytes()
+        if release.manifest_size != len(content) or release.manifest_digest != "sha256:" + digest(
+            content
+        ):
+            raise UpdateError("github_manifest_integrity_failed")
+        manifest = parse_github(content)
+        if (
+            manifest.url != release.bundle_url
+            or manifest.sequence != release.sequence
+            or manifest.size != release.bundle_size
+            or release.bundle_digest != "sha256:" + manifest.sha256
+        ):
+            raise UpdateError("github_metadata_mismatch")
+        commit_path = path.with_suffix(".commit")
+        try:
+            commit_path.unlink(missing_ok=True)
+            await self.fetch(
+                f"https://api.github.com/repos/{self.repo}/commits/{release.tag}",
+                commit_path,
+                MAX_MANIFEST,
+            )
+            commit = json.loads(commit_path.read_bytes())
+            if not isinstance(commit, dict) or commit.get("sha") != manifest.revision:
+                raise UpdateError("github_tag_revision_mismatch")
+        finally:
+            commit_path.unlink(missing_ok=True)
+        return manifest

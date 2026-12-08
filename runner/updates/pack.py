@@ -1,4 +1,4 @@
-"""Signed GitHub bundle packer; publication requires explicit --publish."""
+"""GitHub release packer; signing is optional, publication requires --publish."""
 
 import argparse
 import base64
@@ -15,8 +15,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .bundle import file_hash, safe_name
 from .github import REPOSITORY, asset_names
-from .manifest import sign, verify
-from .models import FileEntry, Manifest, UpdateError, digest
+from .manifest import parse_github, sign, verify
+from .models import FileEntry, Manifest, UpdateError, canonical, digest
 from .publication import publish
 
 REQUIRED = {
@@ -89,7 +89,7 @@ def main() -> None:
     parser.add_argument("--payload", type=Path)
     parser.add_argument("--metadata", type=Path)
     parser.add_argument(
-        "--key", type=Path, required=True, help="Existing base64 raw Ed25519 private key"
+        "--key", type=Path, help="Optional legacy signed mode: existing base64 Ed25519 private key"
     )
     parser.add_argument("--key-id")
     parser.add_argument("--output", type=Path, required=True)
@@ -102,30 +102,37 @@ def main() -> None:
     parser.add_argument(
         "--resume-manifest",
         type=Path,
-        help="Verify and resume publication of existing signed assets; requires --publish",
+        help="Check and resume publication of existing release assets; requires --publish",
     )
     args = parser.parse_args()
     if not REPOSITORY.fullmatch(args.github_repo):
         raise UpdateError("invalid_github_repository")
-    key = Ed25519PrivateKey.from_private_bytes(
-        base64.b64decode(args.key.read_bytes().strip(), validate=True)
-    )
+    key = None
+    if args.key:
+        key = Ed25519PrivateKey.from_private_bytes(
+            base64.b64decode(args.key.read_bytes().strip(), validate=True)
+        )
+    if args.key_id and key is None:
+        raise UpdateError("signature_key_required")
     if args.resume_manifest:
         if not args.publish:
             raise UpdateError("resume_requires_publish")
-        envelope = json.loads(args.resume_manifest.read_bytes())
-        public = base64.b64encode(
-            key.public_key().public_bytes(
-                serialization.Encoding.Raw, serialization.PublicFormat.Raw
-            )
-        ).decode()
-        manifest = verify(args.resume_manifest.read_bytes(), {envelope["key_id"]: public})
+        if key:
+            envelope = json.loads(args.resume_manifest.read_bytes())
+            public = base64.b64encode(
+                key.public_key().public_bytes(
+                    serialization.Encoding.Raw, serialization.PublicFormat.Raw
+                )
+            ).decode()
+            manifest = verify(args.resume_manifest.read_bytes(), {envelope["key_id"]: public})
+        else:
+            manifest = parse_github(args.resume_manifest.read_bytes())
         expected = args.output / asset_names(manifest.channel, manifest.platform)[0]
         if args.resume_manifest.resolve() != expected.resolve():
             raise UpdateError("resume_manifest_path_mismatch")
         publish(args.github_repo, manifest, args.output, resume=True)
         return
-    if not args.payload or not args.metadata or not args.key_id:
+    if not args.payload or not args.metadata or (key is not None and not args.key_id):
         raise UpdateError("packaging_arguments_required")
     os.umask(0o077)
     args.output.mkdir(mode=0o700)
@@ -146,8 +153,11 @@ def main() -> None:
     manifest = Manifest.parse(data)
     if json.loads((args.payload / "source.json").read_text())["revision"] != manifest.revision:
         raise UpdateError("source_revision_mismatch")
-    signed = args.output / manifest_name
-    signed.write_bytes(sign(manifest, key, args.key_id))
+    metadata_path = args.output / manifest_name
+    content = sign(manifest, key, args.key_id) if key else canonical(asdict(manifest))
+    if key is None:
+        parse_github(content)  # Reject signature/key-rotation fields in GitHub mode.
+    metadata_path.write_bytes(content)
     archive.rename(args.output / bundle_name)
     if args.publish:
         publish(args.github_repo, manifest, args.output)

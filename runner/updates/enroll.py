@@ -1,16 +1,19 @@
 """Prepare explicit owner enrollment; never install units or restart a host."""
 
+import asyncio
 import json
 import os
 import secrets
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..upgrade_state import atomic_write, read_plan
 from .bundle import stage, validate_owner
+from .github import GitHub
 from .integrity import generation_path, verify_generation
 from .manifest import accept, verify
-from .models import ACTIVE, Enrollment, Receipt, Schedule, UpdateError
+from .models import ACTIVE, Enrollment, Manifest, Receipt, Schedule, UpdateError
 from .state import current, emit, installation_lock, save, switch, transaction
 
 
@@ -44,7 +47,32 @@ def units(owner: Enrollment, bootstrap: Path) -> None:
     )
 
 
-async def prepare(path: Path, archive: Path, manifest_path: Path) -> None:
+@dataclass(frozen=True)
+class Baseline:
+    manifest: Manifest
+    archive: Path
+
+
+async def github_baseline(
+    owner: Enrollment, archive: Path | None, local_manifest: Path | None
+) -> Baseline:
+    root = Path(owner.root)
+    path = root / "baseline.manifest"
+    client = GitHub(owner)
+    async with asyncio.timeout(300):
+        release = await client.discover(owner, path)
+        if release is None:
+            raise UpdateError("no_eligible_release")
+        manifest = await client.metadata(release, path)
+    if local_manifest and local_manifest.read_bytes() != path.read_bytes():
+        raise UpdateError("baseline_manifest_mismatch")
+    if archive is None:
+        archive = root / "baseline.tar.gz"
+        await client.asset(release.bundle_id, archive, manifest.size)
+    return Baseline(manifest, archive)
+
+
+async def prepare(path: Path, archive: Path | None, manifest_path: Path | None) -> None:
     owner = Enrollment.load(path)
     validate_owner(owner)
     root = Path(owner.root)
@@ -55,11 +83,24 @@ async def prepare(path: Path, archive: Path, manifest_path: Path) -> None:
         raise UpdateError("legacy_update_active")
     root.mkdir(parents=True, mode=0o700)
     with installation_lock(owner):
-        manifest = verify(manifest_path.read_bytes(), owner.keys)
-        state = Schedule(next_check=int(time.time()) + 86400 + secrets.randbelow(7201))
-        accept(manifest, owner, state)
-        release = await stage(archive, manifest, owner)
-        atomic_write(root / "enrollment.json", path.read_text())
+        try:
+            if owner.trust == "github":
+                baseline = await github_baseline(owner, archive, manifest_path)
+                manifest, archive = baseline.manifest, baseline.archive
+            else:
+                if archive is None or manifest_path is None:
+                    raise UpdateError("signed_baseline_files_required")
+                manifest = verify(manifest_path.read_bytes(), owner.keys)
+            state = Schedule(next_check=int(time.time()) + 86400 + secrets.randbelow(7201))
+            accept(manifest, owner, state)
+            release = await stage(archive, manifest, owner)
+        finally:
+            (root / "baseline.manifest").unlink(missing_ok=True)
+            (root / "baseline.tar.gz").unlink(missing_ok=True)
+        if Enrollment.load(path) != owner:
+            raise UpdateError("enrollment_changed_during_preparation")
+        validate_owner(owner)
+        save(root / "enrollment.json", owner)
         save(root / "schedule.json", state)
         switch(root, manifest.sha256)
         atomic_write(root / "bootstrap.json", json.dumps({"release": manifest.sha256}))

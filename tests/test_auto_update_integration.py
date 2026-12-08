@@ -9,7 +9,7 @@ import shutil
 import sys
 import time
 import zipfile
-from dataclasses import replace
+from dataclasses import asdict, replace
 from importlib.metadata import distributions
 from pathlib import Path
 from uuid import uuid4
@@ -19,11 +19,11 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from runner.updates import bundle, cli, github, worker
+from runner.updates import bundle, cli, enroll, github, worker
 from runner.updates.bundle import file_hash, stage
 from runner.updates.engine import Engine, Supervisor
 from runner.updates.manifest import sign, verify
-from runner.updates.models import Enrollment, Manifest, ProfileGrant, Schedule, digest
+from runner.updates.models import Enrollment, Manifest, ProfileGrant, Schedule, canonical, digest
 from runner.updates.pack import archive_payload
 from runner.updates.state import current, save, switch, transaction
 
@@ -119,11 +119,58 @@ def signed_bundle(payload, key, sequence):
         str(sequence),
         state_read=[1],
     )
+    if key is None:
+        return archive, manifest, {}
     public = key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw
     )
     keys = {"fixture": base64.b64encode(public).decode()}
     return archive, verify(sign(manifest, key, "fixture"), keys), keys
+
+
+def github_fixture(monkeypatch, manifest, archive, key=None):
+    names = github.asset_names("stable", manifest.platform)
+    tag = f"runner-stable-{manifest.sequence}-{manifest.platform}"
+    manifest = replace(
+        manifest, url=f"https://github.com/org/repo/releases/download/{tag}/{names[1]}"
+    )
+    metadata = sign(manifest, key, "fixture") if key else canonical(asdict(manifest))
+    contents = [metadata, archive.read_bytes()]
+
+    async def local_fetch(client, url, destination, limit, *, binary=False):
+        if "/releases?" in url:
+            content = json.dumps(
+                [
+                    {
+                        "draft": False,
+                        "prerelease": False,
+                        "tag_name": tag,
+                        "assets": [
+                            {
+                                "id": i + 1,
+                                "name": name,
+                                "state": "uploaded",
+                                "size": len(contents[i]),
+                                "digest": "sha256:" + digest(contents[i]),
+                            }
+                            for i, name in enumerate(names)
+                        ],
+                    }
+                ]
+            ).encode()
+        elif "/commits/" in url:
+            content = json.dumps({"sha": manifest.revision}).encode()
+        elif url.endswith("/assets/1"):
+            content = metadata
+        elif url.endswith("/assets/2"):
+            content = contents[1]
+        else:
+            pytest.fail("Unexpected GitHub URL")
+        assert len(content) <= limit
+        destination.write_bytes(content)
+
+    monkeypatch.setattr(github.GitHub, "fetch", local_fetch)
+    return manifest
 
 
 class LocalSupervisor(Supervisor):
@@ -172,7 +219,7 @@ class LocalSupervisor(Supervisor):
         return ""
 
 
-@pytest.mark.parametrize("source", ["legacy", "github"])
+@pytest.mark.parametrize("source", ["legacy", "github", "keyless"])
 async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
     tmp_path, offline_wheels, monkeypatch, source
 ):
@@ -212,7 +259,7 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
             }
         )
     )
-    key = Ed25519PrivateKey.generate()
+    key = None if source == "keyless" else Ed25519PrivateKey.generate()
     archive1, manifest1, keys = signed_bundle(
         payload_at(tmp_path / "payload1", offline_wheels, "Inspect only."), key, 1
     )
@@ -225,7 +272,7 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         str(tmp_path / "run/socket"),
         "fixture.service",
         os.getuid(),
-        "https://example.invalid/feed",
+        "github://org/repo" if source == "keyless" else "https://example.invalid/feed",
         "stable",
         keys,
         {"read": ProfileGrant(["inspect"], {}, "Never change services or production data.")},
@@ -237,10 +284,19 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
     )
     if source == "github":
         owner = replace(owner, feed="github://org/repo")
-    save(root / "enrollment.json", owner)
-    save(root / "schedule.json", Schedule())
-    await stage(archive1, manifest1, owner)
-    switch(root, manifest1.sha256)
+    if source == "keyless":
+        root.rmdir()
+        manifest1 = github_fixture(monkeypatch, manifest1, archive1)
+        input_path = tmp_path / "owner-enrollment.json"
+        save(input_path, owner)
+        await enroll.prepare(input_path, None, None)
+        assert not (root / "baseline.manifest").exists()
+        assert not (root / "baseline.tar.gz").exists()
+    else:
+        save(root / "enrollment.json", owner)
+        save(root / "schedule.json", Schedule())
+        await stage(archive1, manifest1, owner)
+        switch(root, manifest1.sha256)
     supervisor = LocalSupervisor(owner)
     try:
         await supervisor.service("start")
@@ -274,48 +330,11 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         def local_engine(enrollment):
             return Engine(enrollment, supervisor)
 
-        if source == "github":
-            names = github.asset_names("stable", manifest2.platform)
-            manifest2 = replace(
-                manifest2,
-                url=f"https://github.com/org/repo/releases/download/runner-stable-2-{manifest2.platform}/{names[1]}",
-            )
-
-            async def local_github_fetch(client, url, destination, limit, *, binary=False):
-                if "/releases?" in url:
-                    content = json.dumps(
-                        [
-                            {
-                                "draft": False,
-                                "prerelease": False,
-                                "tag_name": f"runner-stable-2-{manifest2.platform}",
-                                "assets": [
-                                    {
-                                        "id": i + 1,
-                                        "name": name,
-                                        "state": "uploaded",
-                                        "size": len(sign(manifest2, key, "fixture"))
-                                        if i == 0
-                                        else manifest2.size,
-                                    }
-                                    for i, name in enumerate(names)
-                                ],
-                            }
-                        ]
-                    ).encode()
-                elif url.endswith("/assets/1"):
-                    content = sign(manifest2, key, "fixture")
-                elif url.endswith("/assets/2"):
-                    content = archive2.read_bytes()
-                else:
-                    pytest.fail("Unexpected GitHub URL")
-                assert len(content) <= limit
-                destination.write_bytes(content)
-
-            monkeypatch.setattr(github.GitHub, "fetch", local_github_fetch)
+        if source in {"github", "keyless"}:
+            manifest2 = github_fixture(monkeypatch, manifest2, archive2, key)
         monkeypatch.setattr(worker, "download", local_download)
         monkeypatch.setattr(worker, "Engine", local_engine)
-        await worker.tick(root / "enrollment.json")
+        await worker.tick(root / "enrollment.json", force=source == "keyless")
         assert transaction(root).phase == "committed", (root / "daemon.log").read_text()
         after = await supervisor.status()
         assert after["boot_id"] != before["boot_id"]

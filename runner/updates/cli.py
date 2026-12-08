@@ -94,8 +94,8 @@ def main() -> None:
         child = sub.add_parser(name)
         child.add_argument("--enrollment", type=Path, required=True)
         if name == "prepare-enrollment":
-            child.add_argument("--bundle", type=Path, required=True)
-            child.add_argument("--manifest", type=Path, required=True)
+            child.add_argument("--bundle", type=Path)
+            child.add_argument("--manifest", type=Path)
         if name == "tick":
             child.add_argument(
                 "--now", action="store_true", help="Owner-requested check outside daily schedule"

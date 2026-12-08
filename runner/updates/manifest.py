@@ -1,4 +1,4 @@
-"""Signed manifest verification. Sign exact canonical bytes, never JSON re-interpretations."""
+"""GitHub metadata parsing and retained explicit signature verification."""
 
 import base64
 import json
@@ -48,6 +48,26 @@ def verify(content: bytes, keys: dict[str, str]) -> Manifest:
         raise UpdateError("untrusted_manifest") from None
 
 
+def parse_github(content: bytes) -> Manifest:
+    """Parse metadata fetched from the enrolled GitHub repository; not a signature check."""
+    if len(content) > MAX_MANIFEST:
+        raise UpdateError("manifest_too_large")
+    try:
+        data = json.loads(content)
+        if not isinstance(data, dict):
+            raise UpdateError("invalid_github_manifest")
+        if canonical(data) != content:
+            raise UpdateError("noncanonical_manifest")
+        manifest = Manifest.parse(data)
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        if isinstance(exc, UpdateError):
+            raise
+        raise UpdateError("invalid_github_manifest") from None
+    if manifest.next_keys or manifest.revoked_keys:
+        raise UpdateError("signature_rotation_requires_signed_mode")
+    return manifest
+
+
 def accept(manifest: Manifest, owner: Enrollment, state: Schedule) -> None:
     identity = digest(canonical(asdict(manifest)))
     if manifest.expires_at <= int(time.time()):
@@ -60,6 +80,23 @@ def accept(manifest: Manifest, owner: Enrollment, state: Schedule) -> None:
         manifest.sequence == state.sequence and state.sequence_digest != identity
     ):
         raise UpdateError("manifest_replay")
+    if owner.trust == "github":
+        if (
+            state.keys
+            or state.revoked_keys
+            or (state.source != owner.feed and (state.source or state.sequence))
+        ):
+            raise UpdateError("trust_migration_requires_enrollment")
+        if manifest.next_keys or manifest.revoked_keys:
+            raise UpdateError("signature_rotation_requires_signed_mode")
+        state.sequence, state.sequence_digest, state.source = (
+            manifest.sequence,
+            identity,
+            owner.feed,
+        )
+        return
+    if state.source:
+        raise UpdateError("trust_migration_requires_enrollment")
     candidate = replace(state, keys=dict(state.keys), revoked_keys=list(state.revoked_keys))
     # A rotation is trusted only because the whole manifest was signed by an enrolled key.
     for key_id, public in manifest.next_keys.items():

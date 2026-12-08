@@ -1,4 +1,4 @@
-"""Versioned owner authority and signed release contracts."""
+"""Versioned owner authority and release trust contracts."""
 
 import hashlib
 import json
@@ -101,8 +101,17 @@ class Enrollment:
     protocol: int = PROTOCOL
     same_account_trust_acknowledged: bool = False
     github_token_env: str | None = None
+    trust: str | None = None
 
     def __post_init__(self) -> None:
+        if self.trust is None:
+            object.__setattr__(self, "trust", "signed" if self.keys else "github")
+        if self.trust not in {"signed", "github"}:
+            raise UpdateError("invalid_trust_mode")
+        if self.trust == "github" and (self.keys or not self.feed.startswith("github://")):
+            raise UpdateError("github_trust_requires_repository_without_keys")
+        if self.trust == "signed" and not self.keys:
+            raise UpdateError("signature_keys_required")
         if str(UUID(self.runner_id)) != self.runner_id:
             raise UpdateError("noncanonical_runner_id")
         if self.environment is not None:
@@ -125,7 +134,6 @@ class Enrollment:
             or type(self.uid) is not int
             or type(self.enabled) is not bool
             or self.same_account_trust_acknowledged is not True
-            or not self.keys
             or any(not TOKEN.fullmatch(k) for k in self.keys)
             or (self.pin is not None and not HEX.fullmatch(self.pin))
         ):
@@ -143,11 +151,16 @@ class Enrollment:
     @classmethod
     def load(cls, path: Path) -> "Enrollment":
         data = json.loads(path.read_text())
+        data.setdefault("keys", {})
         data["profiles"] = {k: ProfileGrant(**v) for k, v in data["profiles"].items()}
         return cls(**data)
 
     def authority_hash(self) -> str:
         data = asdict(self)
+        if self.trust == "signed":
+            data.pop("trust")  # Preserve existing signed-generation authority hashes.
+        else:
+            data["repository"] = self.feed
         for key in ("enabled", "pin", "feed", "channel", "keys", "github_token_env"):
             data.pop(key)
         return digest(canonical(data))
@@ -263,6 +276,7 @@ class Schedule:
     quarantined: list[str] = field(default_factory=list)
     keys: dict[str, str] = field(default_factory=dict)
     revoked_keys: list[str] = field(default_factory=list)
+    source: str = ""
 
     def __post_init__(self) -> None:
         if any(

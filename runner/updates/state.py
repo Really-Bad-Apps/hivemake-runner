@@ -15,7 +15,12 @@ from .models import ACTIVE, HEX, Enrollment, Receipt, Schedule, Transaction, Upd
 
 
 def save(path: Path, value: object) -> None:
-    atomic_write(path, json.dumps(asdict(value), sort_keys=True) + "\n")
+    data = asdict(value)
+    if isinstance(value, Enrollment) and value.trust == "signed":
+        data.pop("trust")  # Keep old signed bootstrap readers compatible.
+    if isinstance(value, Schedule) and not value.source:
+        data.pop("source")
+    atomic_write(path, json.dumps(data, sort_keys=True) + "\n")
 
 
 def transaction(root: Path) -> Transaction | None:

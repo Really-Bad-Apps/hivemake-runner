@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Signed GitHub release packaging; publication requires explicit --publish.
+# GitHub release packaging (no signing key required); publication requires explicit --publish.
 set -euo pipefail
 cd "$(dirname "$0")"
 if [[ -f .venv/bin/activate ]]; then

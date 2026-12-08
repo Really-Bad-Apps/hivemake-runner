@@ -1007,11 +1007,24 @@ async def test_systemd_binding_requires_exact_enrolled_launcher(owner, monkeypat
 
 
 @pytest.mark.parametrize("boundary", ["draining", "stopping", "switched", "verifying", "committed"])
-async def test_worker_interruption_at_actual_durable_writes(owner, monkeypatch, boundary):
+@pytest.mark.parametrize("trust", ["signed", "github"])
+async def test_worker_interruption_at_actual_durable_writes(owner, monkeypatch, boundary, trust):
     class Interrupted(BaseException):
         pass
 
     root = Path(owner.root)
+    if trust == "github":
+        owner = replace(owner, feed="github://org/repo", keys={}, trust="github")
+        save(root / "enrollment.json", owner)
+        save(
+            root / "schedule.json",
+            Schedule(sequence=7, sequence_digest="c" * 64, source=owner.feed),
+        )
+        for release in (OLD, NEW):
+            path = root / "releases" / release / "generation.json"
+            data = json.loads(path.read_text())
+            data["authority"] = owner.authority_hash()
+            path.write_text(json.dumps(data))
     supervisor = FakeSupervisor(owner)
     job = Engine(owner, supervisor)
     original = job.record
@@ -1038,6 +1051,8 @@ async def test_worker_interruption_at_actual_durable_writes(owner, monkeypatch, 
     actions = supervisor.actions.copy()
     await recovery.recover()
     assert supervisor.actions == actions
+    if trust == "github":
+        assert schedule(root).source == owner.feed and schedule(root).sequence == 7
 
 
 def test_generation_seal_detects_changed_executable_mode(owner):

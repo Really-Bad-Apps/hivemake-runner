@@ -577,3 +577,20 @@ def test_build_publish_script_wires_real_pack_cli():
     result = subprocess.run([str(script), "--help"], capture_output=True, text=True, timeout=15)
     assert result.returncode == 0
     assert "--publish" in result.stdout and "--resume-manifest" in result.stdout
+
+
+@pytest.mark.parametrize("assets", [None, [None], [{}], [{"name": []}]])
+def test_publication_malformed_assets_fail_with_safe_reason(tmp_path, assets):
+    with pytest.raises(UpdateError, match="github_publication_assets_invalid"):
+        publication.assets_match({"assets": assets}, tmp_path, ("manifest", "bundle"))
+
+
+def test_publication_rechecks_tag_before_final_promotion(manifest, tmp_path, monkeypatch):
+    contract, remote = publication_fixture(manifest, tmp_path)
+    changed = {**remote, "tag_name": "another-release"}
+    api = Mock(side_effect=[json.dumps(remote), json.dumps(changed)])
+    monkeypatch.setattr(publication, "ensure_tag", Mock())
+    monkeypatch.setattr(publication, "gh", api)
+    with pytest.raises(UpdateError, match="github_publication_release_changed"):
+        publication.publish("org/repo", contract, tmp_path, resume=True)
+    assert api.call_count == 2
