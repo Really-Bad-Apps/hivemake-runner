@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import platform
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from .bundle import validate_owner
 from .collector import Source, collect
 from .engine import Engine
 from .enroll import delegate_worker, launch, prepare
-from .launchd import load_environment
+from .launchd import load_environment, prepare_recovery_unit
 from .models import Enrollment, Receipt, UpdateError
 from .reports import publish_local
 from .state import current, emit, installation_lock, public_status, save, transaction
@@ -52,6 +53,16 @@ def settings(args: argparse.Namespace) -> None:
     save(args.enrollment, owner)
 
 
+def validate_repair(args: argparse.Namespace) -> None:
+    """Explicit owner operation from verified repair tooling, never timer delegation."""
+    owner = Enrollment.load(args.enrollment)
+    if not args.acknowledge_owner_recovery:
+        raise UpdateError("owner_recovery_acknowledgement_required")
+    if platform.system() != "Darwin" or owner.supervisor != "launchd" or os.getuid() != owner.uid:
+        raise UpdateError("launchd_account_or_platform_mismatch")
+    validate_owner(owner)
+
+
 async def execute(args: argparse.Namespace) -> None:
     if args.action == "collect":
         sources = [Source(**row) for row in json.loads(args.sources.read_text())]
@@ -65,10 +76,16 @@ async def execute(args: argparse.Namespace) -> None:
         await prepare(args.enrollment, args.bundle, args.manifest)
     elif args.action == "launch":
         launch(args.enrollment)
-    elif args.action == "tick":
+    elif args.action in {"tick", "repair-launchd"}:
         try:
             await tick(args.enrollment, args.now)
+            if args.action == "repair-launchd":
+                owner = Enrollment.load(args.enrollment)
+                validate_owner(owner)
+                print(json.dumps({"recovery_unit": str(prepare_recovery_unit(owner))}))
         except BlockingIOError:
+            if args.action == "repair-launchd":
+                raise UpdateError("repair_installation_busy") from None
             pass  # Another update owns the installation. The timer revisits later.
     elif args.action == "rollback":
         await rollback(args.enrollment)
@@ -85,6 +102,7 @@ def main() -> None:
         "prepare-enrollment",
         "launch",
         "tick",
+        "repair-launchd",
         "rollback",
         "status",
         "enable",
@@ -97,10 +115,12 @@ def main() -> None:
         if name == "prepare-enrollment":
             child.add_argument("--bundle", type=Path)
             child.add_argument("--manifest", type=Path)
-        if name == "tick":
+        if name in {"tick", "repair-launchd"}:
             child.add_argument(
                 "--now", action="store_true", help="Owner-requested check outside daily schedule"
             )
+        if name == "repair-launchd":
+            child.add_argument("--acknowledge-owner-recovery", action="store_true")
         if name == "pin":
             child.add_argument("--release", required=True)
     report = sub.add_parser("report")
@@ -113,16 +133,19 @@ def main() -> None:
     args = parser.parse_args()
     logging_ready = False
     try:
-        if args.action in {"launch", "tick"}:
+        if args.action == "repair-launchd":
+            validate_repair(args)
+        if args.action in {"launch", "tick", "repair-launchd"}:
             load_environment(Enrollment.load(args.enrollment))
-        if args.action == "tick":
-            delegate_worker(args.enrollment, args.now)
+        if args.action in {"tick", "repair-launchd"}:
+            if args.action == "tick":
+                delegate_worker(args.enrollment, args.now)
             setup_logging(announce=False)
             logging_ready = True
         asyncio.run(execute(args))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
-        if args.action == "tick":
+        if args.action == "tick" or (args.action == "repair-launchd" and logging_ready):
             try:
                 if not logging_ready:
                     setup_logging(announce=False)
@@ -133,7 +156,7 @@ def main() -> None:
         print(json.dumps({"error": reason}))
         raise SystemExit(1) from None
     finally:
-        if args.action == "tick":
+        if args.action in {"tick", "repair-launchd"}:
             flush_logging(timeout=5.0)
 
 

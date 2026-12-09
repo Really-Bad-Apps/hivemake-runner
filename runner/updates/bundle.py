@@ -33,22 +33,61 @@ def command_environment() -> dict[str, str]:
     return environment
 
 
+async def bounded_stderr(stream: asyncio.StreamReader) -> bytes:
+    """Drain the pipe fully without retaining unbounded or potentially secret output."""
+    captured = bytearray()
+    while chunk := await stream.read(4096):
+        captured.extend(chunk[: max(0, 4096 - len(captured))])
+    return bytes(captured)
+
+
+def command_failure(argv: list[str], returncode: int, stderr: bytes) -> str:
+    # Raw stderr/argv can contain credentials. Emit bounded context and known
+    # failure categories only, never command arguments, environment or raw text.
+    executable = Path(argv[0]).name
+    if executable not in {"launchctl", "systemctl", "uv", "python", "node"}:
+        executable = "subprocess"
+    operation = argv[1] if len(argv) > 1 else "unknown"
+    if operation not in {"print", "list", "bootout", "bootstrap", "start", "stop", "show"}:
+        operation = "command"
+    detail = stderr.lower()
+    category = "redacted"
+    for marker, name in (
+        (b"could not find service", "service_not_found"),
+        (b"could not find domain", "domain_not_found"),
+        (b"permission denied", "permission_denied"),
+        (b"operation not permitted", "operation_not_permitted"),
+        (b"usage:", "invalid_usage"),
+    ):
+        if marker in detail:
+            category = name
+            break
+    return f"command_failed:{executable}:{operation}:exit={returncode}:stderr={category}"
+
+
 async def command(argv: list[str], timeout: float = 120, *, cwd: Path | None = None) -> str:
     process = await asyncio.create_subprocess_exec(
         *argv,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
         env=command_environment(),
     )
+    stderr_task = asyncio.create_task(bounded_stderr(process.stderr))
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
+        async with asyncio.timeout(timeout):
+            stdout = await process.stdout.read()
+            await process.wait()
+            stderr = await stderr_task
     except BaseException:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.wait()
+        stderr_task.cancel()
+        await asyncio.gather(stderr_task, return_exceptions=True)
         raise
     if process.returncode:
-        raise UpdateError("command_failed")
+        raise UpdateError(command_failure(argv, process.returncode, stderr))
     return stdout.decode().strip()
 
 

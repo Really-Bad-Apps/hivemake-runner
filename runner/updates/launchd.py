@@ -6,12 +6,14 @@ import os
 import platform
 import plistlib
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..upgrade_state import atomic_write
 from .bundle import command
-from .integrity import generation_path
-from .models import Enrollment, UpdateError
+from .integrity import generation_path, verify_generation
+from .models import ACTIVE, Enrollment, UpdateError
+from .state import current, installation_lock, transaction
 from .supervisor import Supervisor
 
 
@@ -64,6 +66,27 @@ def prepare_units(owner: Enrollment, bootstrap: Path) -> None:
         atomic_write(directory / (data["Label"] + ".plist"), plistlib.dumps(data).decode())
 
 
+def prepare_recovery_unit(owner: Enrollment) -> Path:
+    """Prepare (never install) a fixed recovery timer anchor after owner repair."""
+    root = Path(owner.root)
+    with installation_lock(owner):
+        intent = transaction(root)
+        if intent and intent.phase in ACTIVE:
+            raise UpdateError("repair_transaction_incomplete")
+        release = generation_path(root, current(root))
+        metadata = verify_generation(release, owner)
+        tooling = json.loads((Path(__file__).resolve().parents[2] / "source.json").read_text())
+        if metadata["revision"] != tooling.get("revision"):
+            raise UpdateError("repair_not_activated")
+        directory = root / "units"
+        if directory.is_symlink() or directory.stat().st_uid != owner.uid:
+            raise UpdateError("invalid_units_directory")
+        definition_data = definition(owner, release, "tick")
+        path = directory / (definition_data["Label"] + ".plist")
+        atomic_write(path, plistlib.dumps(definition_data).decode())
+        return path
+
+
 def load_environment(owner: Enrollment) -> None:
     """Literal KEY=VALUE semantics; no shell evaluation or shell startup files."""
     if owner.supervisor != "launchd" or owner.environment is None:
@@ -77,6 +100,67 @@ def load_environment(owner: Enrollment) -> None:
             raise UpdateError("invalid_environment_file")
         values[key] = value
     os.environ.update(values)
+
+
+@dataclass(frozen=True)
+class LoadedBinding:
+    path: str
+    program: str
+    arguments: list[str]
+    working_directory: str
+
+
+def loaded_binding(output: str, target: str) -> LoadedBinding:
+    """Read only known top-level print fields; unknown/ambiguous layouts fail closed.
+
+    launchctl print is diagnostic text, not a stable API. Never fall back to the
+    disk plist alone if its loaded-service representation changes.
+    """
+    lines = output.strip().splitlines()
+    if not lines or lines[0].strip() != target + " = {":
+        raise UpdateError("launchd_binding_output_unrecognized")
+    fields: dict[str, str | list[str]] = {}
+    depth = 1
+    in_arguments = False
+    for line in lines[1:]:
+        value = line.strip()
+        if not value:
+            continue
+        if depth == 0:
+            raise UpdateError("launchd_binding_output_unrecognized")
+        if value == "}":
+            depth -= 1
+            in_arguments = False
+            continue
+        if depth == 1:
+            key, separator, content = value.partition(" = ")
+            if key in {"path", "program", "working directory", "arguments"}:
+                if not separator or key in fields:
+                    raise UpdateError("launchd_binding_output_unrecognized")
+                if key == "arguments":
+                    if content != "{":
+                        raise UpdateError("launchd_binding_output_unrecognized")
+                    fields[key] = []
+                    in_arguments = True
+                else:
+                    fields[key] = content
+        elif in_arguments:
+            if depth != 2 or value.endswith("{"):
+                raise UpdateError("launchd_binding_output_unrecognized")
+            arguments = fields["arguments"]
+            if not isinstance(arguments, list):
+                raise UpdateError("launchd_binding_output_unrecognized")
+            arguments.append(value)
+        if value.endswith("{"):
+            depth += 1
+    if depth != 0 or set(fields) != {"path", "program", "working directory", "arguments"}:
+        raise UpdateError("launchd_binding_output_unrecognized")
+    return LoadedBinding(
+        path=str(fields["path"]),
+        program=str(fields["program"]),
+        arguments=list(fields["arguments"]),
+        working_directory=str(fields["working directory"]),
+    )
 
 
 class LaunchdSupervisor(Supervisor):
@@ -121,14 +205,13 @@ class LaunchdSupervisor(Supervisor):
         if plistlib.loads(path.read_bytes()) not in (expected, legacy):
             raise UpdateError("service_binding_changed")
         if self.owner.service in await self.jobs():
-            loaded = plistlib.loads(
-                (await command(["/bin/launchctl", "list", "-x", self.owner.service], 10)).encode()
-            )
+            target = self.domain + "/" + self.owner.service
+            loaded = loaded_binding(await command(["/bin/launchctl", "print", target], 10), target)
             if (
-                loaded.get("ProgramArguments") != expected["ProgramArguments"]
-                or loaded.get("Program", expected["ProgramArguments"][0])
-                != expected["ProgramArguments"][0]
-                or loaded.get("WorkingDirectory") != expected["WorkingDirectory"]
+                loaded.arguments != expected["ProgramArguments"]
+                or loaded.program != expected["ProgramArguments"][0]
+                or loaded.working_directory != expected["WorkingDirectory"]
+                or loaded.path != str(path)
             ):
                 raise UpdateError("service_binding_changed")
 

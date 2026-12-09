@@ -751,3 +751,75 @@ On older runners without admission controls, an idle snapshot alone is insuffici
 the owner must prevent new dispatch throughout activation or defer enrollment.
 For activation recovery, wait for each removed label to disappear (bounded as above)
 before bootstrapping its saved original plist, including when restoring after failure.
+
+### Owner recovery for the macOS launchctl inspection failure
+
+Ticket `503fbeac-7151-4480-a019-31554e767693`: macOS 27 rejects
+`launchctl list -x <label>` with exit 113. Sequence 1 through 4 use that call,
+so merely publishing a new bundle cannot update an affected installation: its
+**current** worker performs the switch. A blocked pre-drain receipt does not
+mean the staged generation is running. Do not edit a sealed release, current.json,
+bootstrap.json, enrollment authority, pin or quarantine to work around this.
+
+Fixed tooling checks the private on-disk plist and the loaded service's explicit
+`launchctl print gui/<enrolled-uid>/<label>` binding. Print is diagnostic text,
+not a stable API ([launchctl manual](https://man.freebsd.org/cgi/man.cgi?apropos=0&manpath=macOS+27.0&query=launchctl&sektion=1));
+unknown, missing or duplicate fields fail closed. Paths, program, arguments and
+working directory must match. Failure receipts include command/subcommand, exit
+code and a bounded known stderr category; raw arguments, environment and stderr
+are not logged because they can contain secrets.
+
+This is an **explicit human-driven owner repair**, outside the affected runner.
+Obtain approval for the concrete steps below. It retains normal installation
+locking, enrollment/authority checks, trusted release discovery, anti-replay,
+pin/quarantine checks, admission close/drain, startup verification and rollback.
+`--now` requests a check outside the daily deadline; it does not permit cancelling
+active work or bypassing a pin/quarantine. Do not broaden the installed grants.
+
+1. Use the fixed Mac release and exact source/digests in the owner ticket. Prepare
+   its verified bundle in a new private durable directory using the offline
+   bootstrap steps above, substituting **all** release-specific hashes/URLs.
+   Do not rerun prepare-enrollment against the existing root. Preserve this
+   repair directory and its checksums for interrupted-switch recovery. Verify
+   the account UID from enrollment; never assume 501. Confirm platform/runtime
+   compatibility and unchanged owner config/identity before proceeding.
+2. Back up the existing **updater** LaunchAgent plist and enrollment/settings.
+   Locate it by label `ai.hivemake.update.<runner UUID>`, not a guessed path.
+   Wait for any current updater invocation to finish; do not kill an active
+   updater. Boot out that updater job only, preventing the old worker from
+   attempting recovery. Leave the runner LaunchAgent loaded and serving.
+   Retain a durable ROLLBACK.md with the verified tooling paths and commands.
+3. From the verified fixed source directory with its offline venv active, run:
+
+   ```bash
+   python -B -E -m runner.updates.cli repair-launchd \
+     --enrollment "$ENROLLMENT" --acknowledge-owner-recovery --now
+   ```
+
+   The owner sets ENROLLMENT to the existing canonical enrollment file found
+   during inspection. This entry point intentionally does not delegate to the
+   broken current worker. It applies through the normal engine. If busy, blocked,
+   mismatched, or rolled back, stop and report its receipt; do not hand-switch.
+   A lost session must resume using the **same fixed tooling**, without --now
+   initially, to finish the durable transaction. If it restores the previous
+   generation, inspect that receipt before any retry. `needs_attention` remains
+   closed and requires owner investigation; do not delete the journal.
+4. On confirmed activation, the command prints `recovery_unit`, a generated
+   updater plist under the update root's units directory. It points to the
+   verified newly active generation's ordinary `tick` entry point. Review and
+   install that file at the same backed-up updater LaunchAgent location, then
+   bootstrap that updater job in the enrolled GUI domain. This establishes a
+   fixed retained recovery anchor for future interrupted updates. The runner's
+   plist and bootstrap.json stay unchanged; no second runner restart is needed.
+   Keep both original bootstrap and this recovery-anchor generation on disk.
+5. Record passive startup/receipt evidence, unchanged UUID/agents/policies,
+   actual heartbeat running_build and the updater's loaded arguments. A clean
+   waiting timer tick is not a completed feed check. Preserve the existing
+   backup and fixed repair tooling; only restore the old updater plist if the
+   repair never switched and no active transaction remains, and record that
+   the old launchctl defect remains. No synthetic tests or rollback exercise.
+
+The fixed worker can restore the prior generation through the same engine if
+activation fails. If recovery itself cannot complete, keep the updater disabled
+and use the retained fixed tooling and owner's durable rollback procedure.
+Never restart or abandon active work to finish this migration.
