@@ -1,5 +1,6 @@
 """Local-only signed-update contracts; no provider, production or real systemd calls."""
 
+import asyncio
 import base64
 import io
 import json
@@ -33,6 +34,7 @@ from runner.updates import (
     enroll,
     payload,
     policies,
+    retry,
     supervisor,
     worker,
 )
@@ -472,7 +474,7 @@ async def test_daily_schedule_offline_backoff_and_disabled_recovery(owner, monke
     monkeypatch.setattr(worker, "download", download)
     await worker.tick(root / "enrollment.json")
     assert download.await_count == 1
-    assert schedule(root).next_check >= int(time.time()) + 86400
+    assert 290 <= schedule(root).next_check - int(time.time()) <= 360
     assert public_status(root)["phase"] == "deferred"
     await worker.tick(root / "enrollment.json")
     assert download.await_count == 1
@@ -1151,3 +1153,144 @@ async def test_mismatched_source_revision_rejected_before_install(
     with pytest.raises(UpdateError, match="source_revision_mismatch"):
         await bundle.stage(tmp_path / "unused", contract, owner)
     install.assert_not_called()
+
+
+async def test_transient_retry_is_durable_and_observable(owner, monkeypatch, caplog):
+    root = Path(owner.root)
+    clock = 2000000000
+    monkeypatch.setattr(time, "time", Mock(return_value=clock))
+    monkeypatch.setattr(worker, "Engine", Mock(return_value=Engine(owner, FakeSupervisor(owner))))
+    transfer = AsyncMock(side_effect=retry.RetryableError("github_rate_limited", 900))
+    monkeypatch.setattr(worker, "download", transfer)
+    caplog.set_level("INFO")
+    await worker.tick(root / "enrollment.json")
+    assert clock + 900 <= schedule(root).next_check <= clock + 960
+    assert schedule(root).failures == 1
+    assert not retry.load(root).blocked
+    assert any(
+        record.event == "retry_scheduled" and clock + 900 <= record.next_attempt <= clock + 960
+        for record in caplog.records
+        if record.message == "update_schedule"
+    )
+    caplog.clear()
+    await worker.tick(root / "enrollment.json")
+    assert transfer.await_count == 1
+    assert not caplog.records
+    monkeypatch.setattr(time, "time", Mock(return_value=clock + 961))
+    await worker.tick(root / "enrollment.json")
+    assert transfer.await_count == 2
+    assert schedule(root).failures == 2
+
+
+async def test_permanent_failure_stays_paused_until_explicit_recheck(owner, monkeypatch):
+    root = Path(owner.root)
+    monkeypatch.setattr(worker, "Engine", Mock(return_value=Engine(owner, FakeSupervisor(owner))))
+    transfer = AsyncMock(side_effect=UpdateError("bundle_checksum_mismatch"))
+    monkeypatch.setattr(worker, "download", transfer)
+    await worker.tick(root / "enrollment.json")
+    assert retry.load(root).blocked == "bundle_checksum_mismatch"
+    state = schedule(root)
+    state.next_check = 0
+    save(root / "schedule.json", state)
+    await worker.tick(root / "enrollment.json")
+    assert transfer.await_count == 1
+    await worker.tick(root / "enrollment.json", force=True)
+    assert transfer.await_count == 2
+
+
+def test_retry_policy_and_hourly_visibility(owner, monkeypatch, caplog):
+    for failures in range(1, 100):
+        assert 300 <= retry.transient_delay(failures) <= 3600
+    monkeypatch.setattr(retry.time, "time", Mock(return_value=2000000000))
+    assert retry.retry_after({"Retry-After": "120"}) == 120
+    assert (
+        retry.retry_after(
+            {"Retry-After": "bad", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "2000000300"}
+        )
+        == 300
+    )
+    assert retry.retry_after({"Retry-After": "Wed, 18 May 2033 03:35:00 GMT"}) == 100
+    caplog.set_level("INFO")
+    state = schedule(Path(owner.root))
+    retry.observe(owner, state, "waiting")
+    retry.observe(owner, state, "waiting")
+    assert len(caplog.records) == 1
+    monkeypatch.setattr(retry.time, "time", Mock(return_value=2000003600))
+    retry.observe(owner, state, "waiting")
+    assert len(caplog.records) == 2
+
+
+@pytest.mark.parametrize("behavior", ["slow", "stall", "disconnect", "rate_limit"])
+async def test_local_transfer_failure_cleanup(tmp_path, monkeypatch, behavior):
+    async def handle(request):
+        if behavior == "rate_limit":
+            return web.Response(status=429, headers={"Retry-After": "600"})
+        response = web.StreamResponse(headers={"Content-Length": "4"})
+        await response.prepare(request)
+        await response.write(b"ab")
+        if behavior == "disconnect":
+            request.transport.close()
+            return response
+        await asyncio.sleep(0.08 if behavior == "stall" else 0.005)
+        if behavior != "stall":
+            await response.write(b"cd")
+        return response
+
+    app = web.Application()
+    app.router.add_get("/asset", handle)
+    server = web.AppRunner(app)
+    await server.setup()
+    site = web.TCPSite(server, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    destination = tmp_path / "partial"
+    original_timeout = bundle.aiohttp.ClientTimeout
+    monkeypatch.setattr(bundle, "https_url", Mock())
+    monkeypatch.setattr(
+        bundle.aiohttp,
+        "ClientTimeout",
+        Mock(return_value=original_timeout(total=1, connect=0.2, sock_read=0.03)),
+    )
+    try:
+        if behavior == "slow":
+            await bundle.download(f"http://127.0.0.1:{port}/asset", destination, 4)
+            assert destination.read_bytes() == b"abcd"
+        else:
+            with pytest.raises(
+                (TimeoutError, bundle.aiohttp.ClientPayloadError, retry.RetryableError)
+            ):
+                await bundle.download(f"http://127.0.0.1:{port}/asset", destination, 4)
+            assert not destination.exists()
+    finally:
+        await server.cleanup()
+
+
+def test_tick_initializes_after_delegation_and_flushes(owner, monkeypatch):
+    events = []
+
+    def delegate(*args):
+        events.append("delegate")
+
+    def setup(**kwargs):
+        assert kwargs == {"announce": False}
+        events.append("setup")
+
+    async def execute(args):
+        events.append("execute")
+        raise UpdateError("fixture_failure")
+
+    def flush(**kwargs):
+        events.append("flush")
+
+    monkeypatch.setattr(
+        sys, "argv", ["update", "tick", "--enrollment", str(Path(owner.root) / "enrollment.json")]
+    )
+    monkeypatch.setattr(cli, "load_environment", Mock())
+    monkeypatch.setattr(cli, "delegate_worker", delegate)
+    monkeypatch.setattr(cli, "setup_logging", setup)
+    monkeypatch.setattr(cli, "execute", execute)
+    monkeypatch.setattr(cli, "flush_logging", flush)
+    with pytest.raises(SystemExit):
+        cli.main()
+    assert events == ["delegate", "setup", "execute", "flush"]
+    assert public_status(Path(owner.root))["reason"] == "fixture_failure"

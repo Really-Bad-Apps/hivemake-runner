@@ -28,7 +28,7 @@ class RunnerOnly(logging.Filter):
         return record.name == "__main__" or record.name.startswith("runner.")
 
 
-def setup_logging() -> None:
+def setup_logging(*, announce: bool = True) -> None:
     hostname = socket.gethostname()
     application = f"hivemake-runner-{hostname}"
     local = os.environ.get("DEBUG_LOCAL", "true").lower()
@@ -49,7 +49,8 @@ def setup_logging() -> None:
     context = RunnerLogContext(hostname, pwd.getpwuid(os.geteuid()).pw_name)
     for output in root.handlers:
         output.addFilter(context)
-    logging.getLogger(__name__).info(
-        "runner_logging_configured",
-        extra={"application": application, "loki_enabled": handler is not None},
-    )
+    if announce:
+        logging.getLogger(__name__).info(
+            "runner_logging_configured",
+            extra={"application": application, "loki_enabled": handler is not None},
+        )

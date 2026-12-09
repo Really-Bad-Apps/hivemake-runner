@@ -111,17 +111,21 @@ def main() -> None:
     collector.add_argument("--output", type=Path, required=True)
     os.umask(0o077)
     args = parser.parse_args()
+    logging_ready = False
     try:
         if args.action in {"launch", "tick"}:
             load_environment(Enrollment.load(args.enrollment))
         if args.action == "tick":
-            setup_logging()
             delegate_worker(args.enrollment, args.now)
+            setup_logging(announce=False)
+            logging_ready = True
         asyncio.run(execute(args))
     except Exception as exc:
         reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
         if args.action == "tick":
             try:
+                if not logging_ready:
+                    setup_logging(announce=False)
                 owner = Enrollment.load(args.enrollment)
                 emit(owner, Receipt(owner.runner_id, "feed", "blocked", reason, 0))
             except Exception:

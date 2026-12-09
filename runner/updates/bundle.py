@@ -16,8 +16,10 @@ import yaml
 from ..config import Config
 from ..upgrade_state import atomic_write
 from .integrity import generation_path, seal, verify_generation
+from .manifest import MAX_MANIFEST
 from .models import Enrollment, Manifest, UpdateError, digest, https_url
 from .policies import render
+from .retry import RetryableError, retry_after
 from .state import current
 
 
@@ -52,12 +54,16 @@ async def command(argv: list[str], timeout: float = 120, *, cwd: Path | None = N
 
 async def download(url: str, destination: Path, limit: int) -> None:
     https_url(url)
-    timeout = aiohttp.ClientTimeout(total=300, connect=15, sock_read=30)
+    timeout = aiohttp.ClientTimeout(
+        total=1800 if limit > MAX_MANIFEST else 300, connect=15, sock_read=30
+    )
     try:
         async with aiohttp.ClientSession(timeout=timeout, trust_env=False) as client:
             async with client.get(url, allow_redirects=False) as response:
+                if response.status in {408, 429} or response.status >= 500:
+                    raise RetryableError("download_unavailable", retry_after(response.headers))
                 if response.status != 200:
-                    raise UpdateError("download_unavailable")
+                    raise UpdateError("download_rejected")
                 size = 0
                 with destination.open("xb") as output:
                     async for chunk in response.content.iter_chunked(65536):

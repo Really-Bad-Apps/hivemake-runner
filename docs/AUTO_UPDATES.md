@@ -201,10 +201,36 @@ is bounded to 1,000 entries, with an explicit blocker on overflow. No matching r
 is a quiet daily deferral. The selected manifest must bind the exact repository,
 tag and bundle filename. Manifest sequence and bundle size must match GitHub metadata;
 its GitHub digest/source binding, expiry, sequence, platform and checksum checks
-remain mandatory. Discovery and each complete redirect/download operation have a 300-second outer
-deadline, rather than a fresh budget per redirect. Byte limits apply to identity-encoded
-response bytes; automatic HTTP decompression and cookies are disabled. Recognized rate
-limits defer with daily backoff and become actionable after three failed attempts.
+remain mandatory. Discovery/metadata have 300-second outer deadlines; bundle transfers
+larger than the manifest limit have a 1,800-second total budget, including redirects,
+with 15-second connection and 30-second no-data read limits. Byte limits apply to
+identity-encoded response bytes; automatic HTTP decompression and cookies are disabled.
+Partials are deleted on failure or cancellation: there is no Range/resume support.
+Every retry downloads afresh and must pass the full size/hash/inventory checks before staging.
+
+Normal successful/no-release checks remain daily with up to two hours of jitter.
+Transport timeouts, disconnects, incomplete bodies, HTTP 408/429/5xx and GitHub rate
+limits retry after 5–6, 10–12, 20–24, 40–45, then 55–60 minutes. Retry-After (seconds
+or HTTP date) and exhausted GitHub rate-limit reset times are minimum waits, even
+when longer than the ordinary cap. The timer only acts when due and idle; there is
+no in-process retry loop. A pre-network reservation survives process death. After
+three transient failures the receipt becomes actionable/blocked but timed retries
+continue. Trust, TLS validation, platform, configuration and other permanent errors
+pause automatic attempts in `retry-status.json`; after correcting the cause, the
+owner explicitly runs `tick --now` to recheck. Pins/quarantine remain enforced.
+
+`update_schedule` structured Loki events report attempt, retry_scheduled, blocked,
+up_to_date, transaction outcome and finished, with next_attempt Unix seconds and
+failure count. Waiting/disabled/paused status is emitted at most hourly; repeated
+busy receipts are also limited to hourly. `schedule.json`, `retry-status.json`,
+`status.json` and `receipts/` retain local state. Worker logging initializes after
+exec delegation, uses the existing enrolled environment, and flushes on exit (up
+to five seconds). Loki remains best-effort: missing configuration, startup errors,
+network outages or SIGKILL can prevent delivery; local state remains the fallback.
+Existing bootstrap versions may still emit their old per-minute initialization
+messages before delegation. Runtime events do not need a plist logging migration,
+but these fixes only take effect once the new worker generation is installed;
+older workers still govern downloading that first update.
 GitHub's latest marker, release title and commit order cannot bypass
 these checks. An invalid selected release fails closed instead of falling back
 to potentially stale metadata. Existing direct HTTPS enrollment remains supported only with signatures.

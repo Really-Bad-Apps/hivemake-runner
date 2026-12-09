@@ -5,6 +5,7 @@ import secrets
 import time
 from pathlib import Path
 
+from . import retry
 from .bundle import download, stage, validate_owner
 from .engine import Engine
 from .github import GitHub
@@ -41,18 +42,25 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
                 owner, Receipt(owner.runner_id, "feed", "needs_attention", "schedule_unreadable", 0)
             )
             return
-        if not owner.enabled:
+        retry_status = retry.load(root)
+        if force:
+            retry_status.blocked = ""
+            save(root / "retry-status.json", retry_status)
+        if not owner.enabled or retry_status.blocked:
+            retry.observe(owner, state, "waiting")
             return
         now = int(time.time())
         # Clamp backward clock jumps, without creating a catch-up loop.
-        if state.next_check > now + 8 * DAY:
+        if state.next_check > now + 8 * DAY and not state.failures:
             state.next_check = now + DAY
             save(root / "schedule.json", state)
         if not force and now < state.next_check:
+            retry.observe(owner, state, "waiting")
             return
         release_id = "feed"
         manifest_path = root / "download.manifest"
         bundle_path = root / "download.tar.gz"
+        attempted = False
         try:
             validate_owner(owner)
             status = await engine.supervisor.status()
@@ -60,9 +68,11 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             if not status["idle"]:
                 emit(owner, Receipt(owner.runner_id, release_id, "deferred", "busy", now))
                 return  # timer revisits; no release network traffic while busy
+            attempted = True
             state.last_attempt = now
-            state.next_check = now + next_delay(state.failures)
-            save(root / "schedule.json", state)  # reserve daily check before network I/O
+            state.next_check = now + retry.transient_delay(state.failures + 1)
+            save(root / "schedule.json", state)  # crash recovery must not wait days
+            retry.observe(owner, state, "attempt")
             manifest_path.unlink(missing_ok=True)
             github = GitHub(owner) if owner.feed.startswith("github://") else None
             release = None
@@ -97,9 +107,13 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             save(root / "schedule.json", state)
             release_id = manifest.sha256
             if owner.pin and owner.pin != release_id:
+                state.next_check = now + next_delay(0)
+                save(root / "schedule.json", state)
                 emit(owner, Receipt(owner.runner_id, release_id, "held", "owner_pin", now))
                 return
             if release_id in state.quarantined:
+                state.next_check = now + next_delay(0)
+                save(root / "schedule.json", state)
                 emit(owner, Receipt(owner.runner_id, release_id, "held", "quarantined", now))
                 return
             if release_id == current(root):
@@ -109,6 +123,7 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
                 state.failures = 0
                 state.next_check = now + next_delay(0)
                 save(root / "schedule.json", state)
+                retry.observe(owner, state, "up_to_date")
                 return
             bundle_path.unlink(missing_ok=True)
             if github and release:
@@ -125,34 +140,16 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             state = schedule(root)  # rollback may have quarantined the candidate
             result = transaction(root)
             state.failures = state.failures + 1 if result and result.phase == "blocked" else 0
+            if result and result.phase == "blocked":
+                retry_status.blocked = result.reason or "update_blocked"
+                save(root / "retry-status.json", retry_status)
             state.next_check = now + next_delay(state.failures)
             save(root / "schedule.json", state)
+            retry.observe(owner, state, result.phase if result else "checked")
         except Exception as exc:
-            state = schedule(root)
-            state.failures += 1
-            state.next_check = now + next_delay(state.failures)
-            save(root / "schedule.json", state)
-            reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
-            transient = reason in {
-                "download_unavailable",
-                "github_rate_limited",
-                "TimeoutError",
-                "ClientConnectorError",
-                "ClientConnectionError",
-            }
-            phase = "deferred" if transient and state.failures < 3 else "blocked"
-            capabilities = exc.capabilities if isinstance(exc, UpdateError) else []
-            emit(
-                owner,
-                Receipt(
-                    owner.runner_id,
-                    release_id,
-                    phase,
-                    reason,
-                    now,
-                    required_capabilities=capabilities,
-                ),
-            )
+            retry.failed(owner, release_id, exc)
         finally:
             manifest_path.unlink(missing_ok=True)
             bundle_path.unlink(missing_ok=True)
+            if attempted:
+                retry.observe(owner, schedule(root), "finished")

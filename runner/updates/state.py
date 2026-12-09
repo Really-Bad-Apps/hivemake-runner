@@ -74,6 +74,10 @@ def installation_lock(enrollment: Enrollment) -> Iterator[None]:
 def emit(enrollment: Enrollment, receipt: Receipt) -> None:
     root = Path(enrollment.root)
     receipt.updated_at = int(time.time())
+    if receipt.reason == "busy" and (root / "status.json").exists():
+        previous = public_status(root)
+        if previous.get("reason") == "busy" and receipt.updated_at - previous["updated_at"] < 3600:
+            return
     directory = root / "receipts"
     directory.mkdir(mode=0o700, exist_ok=True)
     # One latest receipt per release; repeat retries do not create a notification storm.

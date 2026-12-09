@@ -471,7 +471,7 @@ async def test_rate_limit_defers_then_reports_one_persistent_blocker(owner, monk
 
     monkeypatch.setattr(worker, "Engine", local_engine)
     monkeypatch.setattr(
-        GitHub, "discover", AsyncMock(side_effect=UpdateError("github_rate_limited"))
+        GitHub, "discover", AsyncMock(side_effect=github.RetryableError("github_rate_limited"))
     )
     for attempt in range(1, 4):
         await worker.tick(root / "enrollment.json", force=True)
@@ -643,3 +643,18 @@ def test_draft_lookup_rejects_unbound_api_url(monkeypatch, url):
     monkeypatch.setattr(publication, "gh", Mock(return_value=url))
     with pytest.raises(UpdateError, match="github_publication_release_url_invalid"):
         publication.release_url("org/repo", "tag")
+
+
+async def test_large_bundle_budget_and_server_retry_after(owner, monkeypatch, tmp_path):
+    response = Response(429)
+    response.headers["Retry-After"] = "1200"
+    session = Mock(return_value=Client([response]))
+    monkeypatch.setattr(github.aiohttp, "ClientSession", session)
+    with pytest.raises(github.RetryableError) as error:
+        await GitHub(replace(owner, feed="github://org/repo")).asset(
+            1, tmp_path / "asset", 247263598
+        )
+    assert error.value.retry_after == 1200
+    timeout = session.call_args.kwargs["timeout"]
+    assert (timeout.total, timeout.connect, timeout.sock_read) == (1800, 15, 30)
+    assert not (tmp_path / "asset").exists()

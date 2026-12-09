@@ -13,6 +13,7 @@ import aiohttp
 
 from .manifest import MAX_MANIFEST, parse_github
 from .models import GITHUB_REPOSITORY, Enrollment, Manifest, UpdateError, digest, https_url
+from .retry import RetryableError, retry_after
 
 REPOSITORY = GITHUB_REPOSITORY
 
@@ -61,10 +62,11 @@ class GitHub:
         return result
 
     async def fetch(self, url: str, destination: Path, limit: int, *, binary: bool = False) -> None:
-        timeout = aiohttp.ClientTimeout(total=300, connect=15, sock_read=30)
+        total = 1800 if binary and limit > MAX_MANIFEST else 300
+        timeout = aiohttp.ClientTimeout(total=total, connect=15, sock_read=30)
         try:
             async with (
-                asyncio.timeout(300),
+                asyncio.timeout(total),
                 aiohttp.ClientSession(
                     timeout=timeout,
                     trust_env=False,
@@ -96,11 +98,17 @@ class GitHub:
                                 or "Retry-After" in response.headers
                             )
                         ):
-                            raise UpdateError("github_rate_limited")
+                            raise RetryableError(
+                                "github_rate_limited", retry_after(response.headers)
+                            )
                         if response.status == 403:
                             raise UpdateError("github_access_denied")
+                        if response.status >= 500 or response.status == 408:
+                            raise RetryableError(
+                                "download_unavailable", retry_after(response.headers)
+                            )
                         if response.status != 200:
-                            raise UpdateError("download_unavailable")
+                            raise UpdateError("github_http_rejected")
                         size = 0
                         with destination.open("xb") as output:
                             async for chunk in response.content.iter_chunked(65536):
