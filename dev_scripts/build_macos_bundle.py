@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-REVISION = "f993c19f1cdd260a34bec99726f268afbf05afd3"
+REVISION = "29806be0a44af95d6be998c1f30e776a5cf9dc35"
 
 
 def run(arguments: list[str], directory: Path) -> None:
@@ -113,6 +113,7 @@ def main() -> None:
         ],
         source,
     )
+    run([sys.executable, "-m", "dev_scripts.check_launchd_binding"], source)
     run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], source / "adapters")
     for name in ("codex-acp", "claude-agent-acp"):
         asyncio.run(adapter_check(source / "adapters/node_modules/.bin" / name))
@@ -149,7 +150,7 @@ def main() -> None:
     metadata.write_text(
         json.dumps(
             {
-                "sequence": 4,
+                "sequence": 5,
                 "expires_at": int(time.time()) + 90 * 86400,
                 "channel": "stable",
                 "revision": REVISION,
@@ -187,6 +188,7 @@ def main() -> None:
         "node": subprocess.check_output(["node", "--version"], text=True).strip(),
         "adapter_initialize": ["codex-acp", "claude-agent-acp"],
         "launchd_lifecycle_verified": False,
+        "native_loaded_binding_verified": True,
     }
     (output / "build-evidence.json").write_text(json.dumps(evidence, sort_keys=True, indent=2))
     checksums = []
