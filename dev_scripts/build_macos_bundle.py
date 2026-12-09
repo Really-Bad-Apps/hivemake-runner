@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-REVISION = "4472310d08be9841793b87fda4bca6e19db65c1a"
+REVISION = "449ba2a3f66744dde384cc4afc4c97d900d88fec"
 
 
 def run(arguments: list[str], directory: Path) -> None:
@@ -149,7 +149,7 @@ def main() -> None:
     metadata.write_text(
         json.dumps(
             {
-                "sequence": 1,
+                "sequence": 2,
                 "expires_at": int(time.time()) + 90 * 86400,
                 "channel": "stable",
                 "revision": REVISION,
