@@ -16,6 +16,7 @@ from aiohttp import web
 from byteforge_loki_logging import flush_logging
 
 from . import upgrade_control
+from .build_info import capture_running_build
 from .config import Config
 from .logging_setup import setup_logging
 from .manager import Manager, RunnerError
@@ -119,6 +120,7 @@ def create_control_app(manager):
             "boot_id": manager.boot_id, "pid": os.getpid(),
             "upgrade_protocol": UPGRADE_PROTOCOL,
             "runner_id": manager.runner_id, "revision": manager.revision,
+            "running_build": asdict(manager.running_build) if manager.running_build else None,
             "registered": manager.registered or not manager.config.hivemake_url,
             "idle": not manager.tasks and not manager.pending_results,
             "debug_local": os.environ.get("DEBUG_LOCAL", "true").lower() == "true",
@@ -192,6 +194,7 @@ async def serve(config, config_path: Path | None = None):
         manager = Manager(config, store)
         manager.config_path = config_path
         manager.runner_id = runner_id
+        manager.running_build = capture_running_build(Path(__file__).resolve().parents[1])
         manager.generation = update_control.load_generation(config_path)
         if config.auto_update and manager.generation:
             manager.revision = manager.generation["revision"]

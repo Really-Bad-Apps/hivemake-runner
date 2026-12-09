@@ -40,6 +40,8 @@ class Manager:
         self.boot_id = str(uuid4())
         self.runner_id = None
         self.registered = False
+        self.running_build = None
+        self.running_build_supported = True
         self.revision = None
         plan = read_plan(config.state_dir)
         if plan and plan.phase == "requested":

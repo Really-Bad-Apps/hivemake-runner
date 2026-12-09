@@ -137,3 +137,83 @@ async def test_owner_key_is_not_in_agent_environment(manager, monkeypatch):
     assert observed and "HIVEMAKE_OWNER_API_KEY" not in observed[0]
     assert not any(key.startswith("LOKI_") for key in observed[0])
     assert observed[0]["CLAUDE_CODE_OAUTH_TOKEN"] == "provider_must_inherit"
+
+
+@pytest.mark.parametrize("unsupported", [
+    {"error": "validation_failed", "detail": "running_build: Unknown field."},
+    {"errors": {"json": {"running_build": ["Unknown field."]}}},
+])
+async def test_build_capability_negotiation_and_server_rollback(manager, config, unsupported):
+    from runner.build_info import RunningBuild
+
+    received = []
+    statuses = [200, 200, 422, 200]
+
+    async def receive(request):
+        received.append(await request.json())
+        status = statuses[len(received) - 1]
+        if status == 422:
+            return web.json_response(
+                unsupported, status=422
+            )
+        return web.json_response({"running_build_supported": True}, status=status)
+
+    app = web.Application()
+    app.router.add_post("/api/runners/register", receive)
+    server = web.AppRunner(app)
+    await server.setup()
+    await web.TCPSite(server, "127.0.0.1", 0).start()
+    cfg = replace(config, hivemake_url=f"http://127.0.0.1:{server.addresses[0][1]}")
+    manager.running_build = RunningBuild(source_sha="a" * 40)
+    try:
+        async with aiohttp.ClientSession(trust_env=False) as client:
+            for _ in statuses:
+                await register_once(client, cfg, manager, "runner-id", "Friendly", "hm_owner_test")
+        assert received[0]["running_build"]["source_sha"] == "a" * 40
+        assert received[1]["running_build"]["source_sha"] == "a" * 40
+        assert "running_build" in received[2]
+        assert "running_build" not in received[3]
+    finally:
+        await server.cleanup()
+
+
+@pytest.mark.parametrize("status, reply", [
+    (422, {"errors": {"json": {"running_build": ["Invalid value."]}}}),
+    (422, {"errors": {"json": {"id": ["Invalid UUID."]}}}),
+    (401, {"error": "unauthorized"}),
+    (422, {"error": "validation_failed", "detail": "running_build: Unknown field.; id: Invalid UUID."}),
+])
+async def test_build_errors_do_not_disable_reporting(manager, config, status, reply):
+    async def receive(request):
+        return web.json_response(reply, status=status)
+
+    app = web.Application()
+    app.router.add_post("/api/runners/register", receive)
+    server = web.AppRunner(app)
+    await server.setup()
+    await web.TCPSite(server, "127.0.0.1", 0).start()
+    cfg = replace(config, hivemake_url=f"http://127.0.0.1:{server.addresses[0][1]}")
+    try:
+        async with aiohttp.ClientSession(trust_env=False) as client:
+            assert await register_once(client, cfg, manager, "id", "Host", "key") == status
+        assert manager.running_build_supported is True
+    finally:
+        await server.cleanup()
+
+
+async def test_non_json_success_does_not_erase_capability(manager, config):
+    async def receive(request):
+        return web.Response(text="proxy page", status=200)
+
+    app = web.Application()
+    app.router.add_post("/api/runners/register", receive)
+    server = web.AppRunner(app)
+    await server.setup()
+    await web.TCPSite(server, "127.0.0.1", 0).start()
+    cfg = replace(config, hivemake_url=f"http://127.0.0.1:{server.addresses[0][1]}")
+    try:
+        async with aiohttp.ClientSession(trust_env=False) as client:
+            await register_once(client, cfg, manager, "id", "Host", "key")
+        assert manager.running_build_supported is True
+    finally:
+        await server.cleanup()

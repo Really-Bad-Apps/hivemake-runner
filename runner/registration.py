@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import socket
+from dataclasses import asdict
 from uuid import UUID, uuid4
 
 import aiohttp
@@ -46,6 +47,10 @@ async def register_once(client, config, manager, runner_id, display_name, key):
             for agent in manager.list_agents()["agents"]
         ],
     }
+    if manager.running_build_supported:
+        payload["running_build"] = (
+            asdict(manager.running_build) if manager.running_build is not None else None
+        )
     async with client.post(
         config.hivemake_url + "/api/runners/register",
         json=payload,
@@ -53,6 +58,30 @@ async def register_once(client, config, manager, runner_id, display_name, key):
         allow_redirects=False,
     ) as response:
         # Never log response bodies: reverse proxies can echo Authorization.
+        if response.status == 200:
+            try:
+                reply = await response.json()
+                manager.running_build_supported = (
+                    isinstance(reply, dict) and reply.get("running_build_supported") is True
+                )
+            except (ValueError, aiohttp.ContentTypeError):
+                # A proxy HTML/error page is not capability negotiation.
+                # Preserve the last known mode until a valid JSON response.
+                pass
+        elif response.status == 422 and "running_build" in payload:
+            # Only this precise strict-schema rejection permits compatibility
+            # fallback. Other validation failures remain visible and unchanged.
+            try:
+                reply = await response.json()
+                errors = reply.get("errors", {}).get("json", {})
+                normalized_unknown = (
+                    reply.get("error") == "validation_failed"
+                    and reply.get("detail") == "running_build: Unknown field."
+                )
+                if normalized_unknown or errors == {"running_build": ["Unknown field."]}:
+                    manager.running_build_supported = False
+            except (ValueError, AttributeError, aiohttp.ContentTypeError):
+                pass
         return response.status
 
 

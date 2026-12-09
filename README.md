@@ -309,3 +309,26 @@ report collection and the explicit same-account trust/monitoring limitations.
 Nothing is enrolled or restarted by installing this code.
 
 Normal automatic-update discovery uses GitHub Releases (`feed: github://Really-Bad-Apps/hivemake-runner`). Public downloads need no runner credentials. `build-publish.sh` packages checksum-bound release assets without signing keys; only explicit `--publish` uploads and publishes them. Git push alone never updates runners. See [automatic updates](docs/AUTO_UPDATES.md) for optional scoped authentication and publication controls.
+
+### Runtime version inventory (pending server rollout)
+
+The daemon snapshots `source.json` and, where present, `manifest.json` beside
+its executing payload once at startup. Registration carries this `running_build`
+(source SHA, artifact SHA256 build ID, release sequence, platform and channel)
+independently of auto-update or self-upgrade enablement. Staging another payload
+or changing a checkout does not change the running process's snapshot. Checkouts
+without build metadata report an unknown version; git HEAD is not runtime proof.
+
+Deploy additive database/API inventory support first, then upgrade existing
+runners. Legacy reporters remain unknown until upgraded. The server must persist
+null when a reporter omits metadata, so downgrading cannot leave an old version
+displayed as current. Offline inventory retains last-reported build information
+qualified by the server's Unix `last_seen_at` and online status.
+
+An upgraded reporter sends metadata immediately on startup. Only an exact
+unsupported-field validation response triggers legacy registration on the next
+normal heartbeat. Successful registration advertises `running_build_supported:
+true` when supported, allowing reporting to resume following a server upgrade.
+Other validation and authentication errors do not trigger fallback. This is the
+intended additive contract, not a claim of server or fleet deployment. Athena
+owns production migration execution. Policy-adoption reporting is separate.
