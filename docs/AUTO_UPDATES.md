@@ -159,6 +159,14 @@ python -m runner.updates.payload --source /absolute/reviewed-checkout \
   --output /absolute/new-output
 ```
 
+For first publication of already packaged CI/native assets, use
+`./build-publish.sh --publish --publish-manifest /absolute/assets/<manifest>.json
+--output /absolute/assets` (on one line). This verifies the existing manifest,
+bundle checksum and repository binding and creates the draft before uploading;
+it preserves the exact artifact bytes. `--resume-manifest` is only for a release
+whose draft already exists after an interrupted publication. Supply
+`--native-check /absolute/native-check.json` for a native build receipt.
+
 The repository build-publish.sh packages for GitHub Releases by default. It emits
 `hivemake-<channel>-<platform>.manifest.json` and `.tar.gz`, binding the manifest URL to
 `https://github.com/<repo>/releases/download/runner-<channel>-<sequence>-<platform>/<bundle>`.

@@ -116,7 +116,12 @@ def main() -> None:
         action="store_true",
         help="Explicitly create and publish a GitHub Release using publisher gh authentication",
     )
-    parser.add_argument(
+    existing = parser.add_mutually_exclusive_group()
+    existing.add_argument(
+        "--publish-manifest", type=Path,
+        help="Publish verified prebuilt assets for the first time; requires --publish",
+    )
+    existing.add_argument(
         "--resume-manifest",
         type=Path,
         help="Check and resume publication of existing release assets; requires --publish",
@@ -131,23 +136,25 @@ def main() -> None:
         )
     if args.key_id and key is None:
         raise UpdateError("signature_key_required")
-    if args.resume_manifest:
+    existing_manifest = args.resume_manifest or args.publish_manifest
+    if existing_manifest:
         if not args.publish:
             raise UpdateError("resume_requires_publish")
         if key:
-            envelope = json.loads(args.resume_manifest.read_bytes())
+            envelope = json.loads(existing_manifest.read_bytes())
             public = base64.b64encode(
                 key.public_key().public_bytes(
                     serialization.Encoding.Raw, serialization.PublicFormat.Raw
                 )
             ).decode()
-            manifest = verify(args.resume_manifest.read_bytes(), {envelope["key_id"]: public})
+            manifest = verify(existing_manifest.read_bytes(), {envelope["key_id"]: public})
         else:
-            manifest = parse_github(args.resume_manifest.read_bytes())
+            manifest = parse_github(existing_manifest.read_bytes())
         expected = args.output / asset_names(manifest.channel, manifest.platform)[0]
-        if args.resume_manifest.resolve() != expected.resolve():
+        if existing_manifest.resolve() != expected.resolve():
             raise UpdateError("resume_manifest_path_mismatch")
-        publish(args.github_repo, manifest, args.output, resume=True)
+        validate_native_check(args.native_check, manifest)
+        publish(args.github_repo, manifest, args.output, resume=bool(args.resume_manifest))
         return
     if not args.payload or not args.metadata or (key is not None and not args.key_id):
         raise UpdateError("packaging_arguments_required")

@@ -536,7 +536,8 @@ def test_failed_upload_never_promotes_draft(manifest, tmp_path, monkeypatch):
     assert len(commands) == 1 and "--draft" in commands[0]
 
 
-def test_resume_cli_verifies_signature_and_reuses_existing_bytes(manifest, tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["--resume-manifest", "--publish-manifest"])
+def test_resume_cli_verifies_signature_and_reuses_existing_bytes(manifest, tmp_path, monkeypatch, mode):
     contract, remote = publication_fixture(manifest, tmp_path)
     monkeypatch.setattr(publication, "release_url", Mock(return_value="repos/org/repo/releases/1"))
     key = Ed25519PrivateKey.generate()
@@ -562,7 +563,7 @@ def test_resume_cli_verifies_signature_and_reuses_existing_bytes(manifest, tmp_p
         str(key_path),
         "--github-repo",
         "org/repo",
-        "--resume-manifest",
+        mode,
         str(signed),
         "--publish",
     ]
@@ -570,7 +571,7 @@ def test_resume_cli_verifies_signature_and_reuses_existing_bytes(manifest, tmp_p
     publish = Mock()
     monkeypatch.setattr(pack, "publish", publish)
     pack.main()
-    assert publish.call_args.kwargs == {"resume": True}
+    assert publish.call_args.kwargs == {"resume": mode == "--resume-manifest"}
     assert signed.read_bytes() == before
     signed.write_bytes(b"invalid signed manifest")
     with pytest.raises(ValueError):
