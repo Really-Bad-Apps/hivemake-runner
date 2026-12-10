@@ -69,3 +69,25 @@ def test_docs_and_shared_lifecycle_agree_on_pre_action_rejection() -> None:
     procedure = (ROOT / "docs/HIVEMAKE_CONTROL_PLANE_DEPLOYMENT.md").read_text()
     assert "including\n   coordination-service stops" in procedure
     assert "Completion events themselves are evaluated during the bounded drain" in procedure
+
+
+def test_packaged_admin_policy_matches_reviewed_template() -> None:
+    """Release policy must carry template fixes without replacing owner grants."""
+    document = json.loads((ROOT / "policies/ticket-admin.json").read_text())
+    text = document["sections"][0]["text"]
+    defaults = {
+        "STAGING_PATHS": "NONE",
+        "CONTROL_PLANE_EXCEPTION": "DISABLED",
+        "GIT_COMMIT_PERMISSION": (
+            "ALLOWED for ticket-related changes in the owned configuration repository "
+            "listed above. NONE means no repository is authorized."
+        ),
+        "GIT_PUSH_PERMISSION": "NOT ALLOWED in this session.",
+    }
+    for key, value in defaults.items():
+        marker = "{{" + key + "}}"
+        assert marker in text
+        text = text.replace(marker, value)
+    assert text == (ROOT / "examples/instructions/ticket-admin.md").read_text()
+    assert document["required"] == ["ticket-admin"]
+    assert document["sections"][0]["requires"] == ["ticket-admin"]
