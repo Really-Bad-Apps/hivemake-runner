@@ -105,9 +105,12 @@ completion evidence can be observed for the actual running version/configuration
 identify the telemetry source, target/worker coverage, access/query instructions,
 concrete success and failure criteria, and bounded observation deadline. Inspect
 existing evidence read-only; do not stop a service to discover what it logs.
-If required evidence is missing, unavailable, or cannot prove the requested drain,
-return rejected before acting, naming the exact evidence gap. Ask the submitting
-agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+If required drain evidence or its recipe/success criteria is missing, unavailable,
+ambiguous, or cannot prove the requested drain before any mutation, return
+`outcome: reject`, naming the exact gap and asking the submitting agent to supply
+verifiable telemetry, coverage and concrete criteria and resubmit. This rejection
+rule takes precedence over later missing-facts, clarification and control-plane
+human-session guidance; do not use `request_info` or `needs_human` for that gap. Do not invent
 substitute criteria, weaken checks, treat silence as success, or automatically
 escalate an ordinary unsatisfiable request. A version label alone does not prove
 what logs a particular configuration emits. Valid evidenced bounded drain requests

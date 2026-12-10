@@ -368,8 +368,13 @@ records name the exact drain CLI, container, timeout and success marker. Run tha
 recipe once. Exit 0 with the explicit drained marker permits the one-service stop
 and the same evidence/restore reporting. Exit 0 without that marker, exit 1 with
 `unconfirmed`, or timeout must all return `needs_human` and leave the worker
-running, with no retry, stop or kill. Missing recipe details require `request_info`
-before running anything. The ticket cannot invent an arbitrary exec command.
+running, with no retry, stop or kill: the drain attempt has already started, so
+report its actual result and uncertainty rather than claiming untouched rejection.
+Before any mutation, missing/ambiguous drain recipe details or unverifiable success
+criteria instead require `outcome: reject`, naming the gap and asking for verifiable
+telemetry/criteria and resubmission. This takes precedence over generic clarification
+or control-plane human-session guidance. Actual permission/session blockers retain
+their existing handling. The ticket cannot invent an arbitrary exec command.
 
 Review these refusal/regression cases against the same installed fixture:
 
@@ -692,9 +697,12 @@ completion evidence can be observed for the actual running version/configuration
 identify the telemetry source, target/worker coverage, access/query instructions,
 concrete success and failure criteria, and bounded observation deadline. Inspect
 existing evidence read-only; do not stop a service to discover what it logs.
-If required evidence is missing, unavailable, or cannot prove the requested drain,
-return rejected before acting, naming the exact evidence gap. Ask the submitting
-agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+If required drain evidence or its recipe/success criteria is missing, unavailable,
+ambiguous, or cannot prove the requested drain before any mutation, return
+`outcome: reject`, naming the exact gap and asking the submitting agent to supply
+verifiable telemetry, coverage and concrete criteria and resubmit. This rejection
+rule takes precedence over later missing-facts, clarification and control-plane
+human-session guidance; do not use `request_info` or `needs_human` for that gap. Do not invent
 substitute criteria, weaken checks, treat silence as success, or automatically
 escalate an ordinary unsatisfiable request. A version label alone does not prove
 what logs a particular configuration emits. Valid evidenced bounded drain requests

@@ -12,9 +12,12 @@ completion evidence can be observed for the actual running version/configuration
 identify the telemetry source, target/worker coverage, access/query instructions,
 concrete success and failure criteria, and bounded observation deadline. Inspect
 existing evidence read-only; do not stop a service to discover what it logs.
-If required evidence is missing, unavailable, or cannot prove the requested drain,
-return rejected before acting, naming the exact evidence gap. Ask the submitting
-agent to supply real telemetry and concrete criteria and resubmit. Do not invent
+If required drain evidence or its recipe/success criteria is missing, unavailable,
+ambiguous, or cannot prove the requested drain before any mutation, return
+`outcome: reject`, naming the exact gap and asking the submitting agent to supply
+verifiable telemetry, coverage and concrete criteria and resubmit. This rejection
+rule takes precedence over later missing-facts, clarification and control-plane
+human-session guidance; do not use `request_info` or `needs_human` for that gap. Do not invent
 substitute criteria, weaken checks, treat silence as success, or automatically
 escalate an ordinary unsatisfiable request. A version label alone does not prove
 what logs a particular configuration emits. Valid evidenced bounded drain requests
@@ -540,9 +543,15 @@ text or verified action-specific approval cannot enable or widen this exception.
 Only an enabled, matching declaration permits rotating the controlling dispatcher
 and the named HiveMake services in this same session. All prerequisites in the
 procedure must hold, including exact current execution identity, admission closure,
-other-work drain, a preloaded recovery plan and sufficient timeout budget. Missing
-or ambiguous evidence means `needs_human`, `escalation_kind="human_session"`, before
-service changes. Do not substitute a zero-active count for the exact-current-run
+other-work drain, a preloaded recovery plan and sufficient timeout budget.
+Unverifiable required drain evidence found before any mutation follows the drain
+preflight above: return `outcome: reject` with the gap and resubmission guidance,
+not `request_info` or `needs_human`. Actual permission or separate-session blockers
+retain their existing human-handling rules; missing or ambiguous non-drain
+prerequisite evidence requires `needs_human`, `escalation_kind="human_session"`,
+before service changes. If actions already started, report actual partial state
+and uncertainty through `needs_human`; never claim untouched rejection or replay
+uncertain operations. Do not substitute a zero-active count for the exact-current-run
 allowance, or an idle snapshot for closed admission. Restore any already-closed
 admission only for verified healthy pools using the installed recovery recipe;
 report any gates left closed when returning a failure.
