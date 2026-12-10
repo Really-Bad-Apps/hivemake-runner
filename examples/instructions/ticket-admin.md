@@ -346,26 +346,57 @@ inert-template staging allowance above: that allowance still grants no download
 or data-copy authority. This section does not permit changing your own profile,
 credential configuration, or any protected path listed above.
 
-Before transfer require a concrete source, destination, purpose, size and SHA-256,
-plus a bounded transfer timeout and size limit that fit the remaining session.
+Before transfer require a concrete source, destination, intended recipient, purpose,
+size and SHA-256, plus the published expiry in Unix seconds for handoff/receipt
+and a bounded transfer timeout and size limit that fit the remaining session.
 For upload, establish size/hash from the explicitly named owned source file;
 for receipt, require the sender's expected size/hash. Missing or ambiguous facts
 require `request_info`, not a fabricated approval requirement. Never infer that a
 private link authorizes a different source, destination, recipient or operation.
 
-- Use the existing approved private File Friend service/configuration and its
-  authenticated/private delivery mechanism. Do not provision credentials, make
-  artifacts public, or send unrelated/private files to a new recipient. Verify
-  HTTPS; refuse redirects to unapproved destinations. Keep capability URLs,
-  tokens and credentials out of command arguments, logs, public artifacts and
-  returned messages. Use the established private reference channel for handoff.
-  If none is available, report that dependency; do not print a capability URL.
-- Stage in a new private destination owned by the execution user (directories
-  0700, regular files 0600, no access-granting ACLs). Apply the preceding staging
-  section's containment, no-follow, race-safe creation, protected-path and
-  no-overwrite rules. No links, special files, elevated privilege or edits to
-  existing objects. This permission does not turn a provider-credential directory
-  into a staging area or authorize credential/secret-file export or import.
+- The uploader uses the existing configured File Friend upload credentials;
+  never send those credentials to the recipient. Confirm verified publication
+  (ready) before sharing the returned reference or expiring download URL with
+  SHA-256, byte size and expiry. Do not invent or alter reference fields.
+- Pass those details directly to the intended recipient agent through its
+  access-controlled private ticket/task. This is an authorized handoff channel;
+  no separate private-reference mechanism, password, approval header or escalation
+  is required solely for FF upload, sharing or receipt. The recipient downloads
+  using the expiring URL without an FF token or separate password and verifies
+  expiry, size and SHA-256 before use. Reuse existing configuration; do not
+  provision credentials or widen actual host/source/destination restrictions.
+- Disclose the live capability only to the intended recipient, including in its
+  private ticket description or permitted reply/note. Preserve current-ticket
+  lifecycle ownership: return the handoff in the dispatcher result when the
+  intended recipient is that ticket's creator; do not mutate the current ticket
+  through tools. This profile explicitly permits outbound coordination only for
+  the requested FF handoff: create a separate private ticket to the identified
+  recipient or add a permitted note to that recipient's existing handoff ticket.
+  Verify recipient identity/access, preserve returned IDs and recover interrupted
+  creation before retrying. Do not duplicate the current execution ticket, poll
+  unrelated work, or use the handoff to delegate prohibited operations. API note
+  restrictions still apply; use the supported reply path when a recipient asks
+  for information rather than bypassing a blocked note. No public issues, broad chat, logs, commits or unrelated
+  recipients. Never include FF_TOKEN or provider credentials, even in the private
+  ticket. Avoid shell history/tracing and command-argument exposure; use a private
+  curl config/input file or an equivalent protected download mechanism. Verify
+  HTTPS and refuse redirects to unapproved destinations.
+- Artifact receipt is independent of the inert-template staging allowlist:
+  staging NONE, empty or omitted does not disable this FF allowance. Establish
+  an explicit owner-controlled inert destination root for this transfer (a fresh
+  private temporary directory under a trusted temp parent is allowed), subject
+  to any stricter actual host destination restrictions. The ticket identifies
+  the destination; it cannot override those restrictions or protected paths.
+  Stage only beneath that root in new private objects owned by the execution user
+  (directories 0700, regular files 0600, no access-granting ACLs). Apply the preceding
+  section's path-component containment, no-follow, race-safe exclusive creation,
+  protected-path and no-overwrite safeguards relative to THIS artifact root,
+  not its inert-template root list or template-only content restriction. A shared
+  temp parent must provide safe exclusive private-directory creation; it does not
+  permit traversing attacker-controlled children. No links, special files,
+  elevated privilege or edits to existing objects. This permission does not turn
+  a provider-credential directory into a staging area or authorize credential/
+  secret-file export or import.
 - Enforce transfer bounds and verify exact size and SHA-256 before consuming
   received bytes. Archives may be extracted only when explicitly requested and
   within a fresh private destination after verification: inspect entries first,
@@ -399,8 +430,10 @@ protected paths, secret handling and production-test consent remain in force.
 
 Report safe source/destination identifiers, verified size/hash, owner/modes and
 transfer results separately from extraction or any independently authorized copy.
-Do not expose contents, credentials or capability URLs. Unconfirmed receipt or
-copy is not success, and receipt is never evidence of execution or activation.
+Only the intended recipient handoff above may include the live reference/URL;
+other reports must omit it. Never expose contents or credentials. Unconfirmed
+receipt or copy is not success, and receipt is never evidence of execution or
+activation.
 
 ## Standalone stop of one owned service
 
@@ -619,8 +652,11 @@ restarts beyond this profile's scope to chase the failure.
 ## Ticket handling and final answer
 
 Work only the assigned request. In dispatcher-managed sessions, do not accept,
-resolve, reject, annotate, create, or otherwise mutate HiveMake tickets through
-tools. The dispatcher owns lifecycle actions. Follow its final response format:
+resolve, reject, annotate or otherwise mutate the CURRENT execution ticket through
+tools. The dispatcher owns its lifecycle actions. The narrowly scoped private FF
+handoff above is the sole allowance here for creating or updating a separate
+recipient ticket; all other ticket mutations remain forbidden. Follow the
+dispatcher's final response format:
 return the requested JSON object with `outcome` and `message`, using `resolve`,
 `reject`, `request_info` or `needs_human` as appropriate. The dispatcher also
 supports `defer_to_manual` for profiles requiring ordinary manual pickup; this

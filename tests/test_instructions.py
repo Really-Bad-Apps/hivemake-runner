@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
@@ -209,3 +210,45 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     assert all("Configured runner run_timeout:" not in block for block in seen["blocks"])
     assert seen["background_disabled"] == inherited_background
     assert interactive["id"] in manager.sessions
+
+
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+async def test_ff_handoff_policy_delivered_with_staging_none(
+    manager: Manager, config: Config, tmp_path: Path, harness: str,
+) -> None:
+    """Exercise shipped policy through ACP; no transfer or model-compliance claim."""
+    path = configure(manager, config, tmp_path, harness)
+    template = Path(__file__).parents[1] / "examples/instructions/ticket-admin.md"
+    text = template.read_text()
+    # Render every installation placeholder with a conservative fixture value.
+    rendered = re.sub(r"\{\{[^{}]+\}\}", "NONE", text)
+    path.write_text(rendered)
+    assert "Directories eligible for new non-secret staging files/directories: NONE" in rendered
+    execution_id = str(uuid4())
+    await manager.dispatch(execution_id, "demo", "inspect_profile")
+    await wait_finished(manager, execution_id)
+    result = manager.get_run(execution_id)
+    assert result["status"] == "completed"
+    seen = json.loads(result["response"].split(": ", 1)[1])
+    if harness == "claude":
+        delivered = seen["options"]["systemPrompt"]["append"]
+    else:
+        delivered = seen["blocks"][1]
+    assert rendered in delivered
+    assert "staging NONE, empty or omitted does not disable this FF allowance" in delivered
+    assert "not its inert-template root list or template-only content restriction" in delivered
+    assert "access-controlled private ticket/task" in delivered
+    assert "without an FF token or separate password" in delivered
+    assert "SHA-256, byte size and expiry" in delivered
+    assert "do not mutate the current ticket" in delivered
+    assert "explicitly permits outbound coordination only for" in delivered
+    assert "requested FF handoff" in delivered
+    assert "all other ticket mutations remain forbidden" in delivered
+    assert "recover interrupted" in delivered
+    assert "No public issues, broad chat, logs, commits or unrelated" in delivered
+    assert "Never include FF_TOKEN or provider credentials" in delivered
+    assert "subject" in delivered and "stricter actual host destination restrictions" in delivered
+    assert "Receipt is not permission to execute scripts" in delivered
+    assert "protected-path and no-overwrite safeguards relative to THIS artifact root" in delivered
+    assert "Use the established private reference channel" not in delivered
+    assert "Do not expose contents, credentials or capability URLs" not in delivered
