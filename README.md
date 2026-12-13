@@ -311,12 +311,15 @@ session endpoints keep their original behavior.
 
 ## Automatic runtime and policy updates
 
-Owner-enrolled Linux user-systemd installations can use repository-trusted, immutable generations
+Owner-enrolled systemd and launchd installations can use repository-trusted releases
 covering Python runtime dependencies, Node adapters and vendor policy revisions.
 Routine checks, deferrals, retries and rollback need no per-host approvals. Owner
 scope stays separate; genuine expansions produce consolidated release-level reports.
 See [AUTO_UPDATES.md](docs/AUTO_UPDATES.md) for packaging, enrollment, controls, recovery,
 report collection and the explicit same-account trust/monitoring limitations.
+To [change a sealed grant](docs/AUTO_UPDATES.md#change-an-installed-grant), use
+`apply-grant` from a separate owner terminal with a private edited copy.
+Never edit the live enrollment or run this from a ticket session.
 Nothing is enrolled or restarted by installing this code.
 
 Normal automatic-update discovery uses GitHub Releases (`feed: github://Really-Bad-Apps/hivemake-runner`). Public downloads need no runner credentials. `build-publish.sh` packages checksum-bound release assets without signing keys; only explicit `--publish` uploads and publishes them. Git push alone never updates runners. See [automatic updates](docs/AUTO_UPDATES.md) for optional scoped authentication and publication controls.

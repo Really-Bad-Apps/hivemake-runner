@@ -23,6 +23,7 @@ updates/
   bootstrap.json               first generation; keep permanently for recovery
   current.json                 atomically replaced generation ID
   transaction.json             durable switch/rollback intent
+  grant-change.json            private grant recovery data during an owner change
   schedule.json                daily deadline, trust rotations, sequence floor, quarantine
   status.json                  latest public receipt
   receipts/<release>.json      last evidence per release
@@ -426,6 +427,21 @@ Create an enrollment JSON outside the new root with these fields:
 - `enabled: true` for standing automatic authority; false prepares a held installation.
 - `pin: null`, `protocol: 1`, `same_account_trust_acknowledged: true`.
 
+Enrollment seals the entire profile grant, including the restrictions appendix.
+Editing the installed `enrollment.json` directly can prevent the next launch,
+including after a reboot. Use [Change an installed grant](#change-an-installed-grant)
+for later edits. Keep a private copy of the approved original.
+
+A single binding reference is sufficient when host rules already live in a project
+instruction file. For example, set `restrictions` to
+`"/home/foo/CLAUDE.md remains binding project policy. Where it is stricter, it wins."`
+after reviewing that host's actual policy. Keep this field nonempty for compatibility
+with retained bootstrap readers. The reference text is sealed. The updater neither
+reads nor hashes the referenced file. Ensure each harness loads and follows that file
+in the relevant workspace. Later file edits do not change the rendered hash.
+Removing a duplicated restriction may expand what the agent can do. Review the
+vendor policy and host rules before authorizing it.
+
 For example, a read-only profile grant is:
 
 ```json
@@ -534,14 +550,109 @@ Commands use `--enrollment /absolute/update-root/enrollment.json`:
 - `disable` / `enable`: atomic settings change; disable before stop defers, recovery
   after stop completes. Recovery is not cancelled midway.
 - `pin --release SHA256` / `unpin`: hold to one bundle or resume the channel.
-- `rollback`: owner-requested compatible previous-generation rollback, then pin it;
-  also retries an explicitly requested failed recovery.
+- `rollback` selects and pins a compatible previous release or retries a failed
+  release recovery. Use `recover-grant` for a pending grant change.
+- `apply-grant` and `recover-grant` require a separate interactive owner terminal.
 
-Hold settings change no role/path grants. Scope changes require explicit owner edits,
-reconciliation and compatible generation preparation; never edit a hash to hide drift.
-A release-level decision may authorize a named cohort, but distribution of that owner
-grant is still an owner installation action; this implementation does not let a vendor
-release grant new authority to hosts.
+## Change an installed grant
+
+Use this procedure on systemd or launchd once the **current generation** contains
+the commands. The owner must drive it outside any runner ticket session, even if
+a ticket carries approval. Use the enrolled account and a private terminal.
+The CLI checks UID, terminal input/output and unattended/legacy runner environment
+markers. These checks prevent accidental use within the same-account trust model.
+They cannot isolate a hostile process with the owner's filesystem access.
+
+1. Identify the canonical root and current SHA from the installation. Use the
+   current generation's CLI throughout, including for settings and recovery.
+   Keep the exact path for interrupted-session recovery. Never run a stale
+   bootstrap CLI by hand during a grant change. The automatic timer may stay on.
+   The root and its active release must share a filesystem for atomic renames.
+   Keep the original and edited copies outside the update root and out of Git.
+   For example, in the same Bash session, substitute the verified paths and SHA.
+
+   ```bash
+   ROOT=/absolute/private/update-root
+   ENROLLMENT="$ROOT/enrollment.json"
+   RELEASE="$ROOT/releases/<current-sha256>"
+   PRIVATE=$(mktemp -d)
+   umask 077
+   cp "$ENROLLMENT" "$PRIVATE/original.json"
+   cp "$ENROLLMENT" "$PRIVATE/edited.json"
+   chmod 600 "$PRIVATE/original.json" "$PRIVATE/edited.json"
+   cd "$RELEASE"
+   .venv/bin/python -B -E -m runner.updates.cli apply-grant --help
+   ```
+
+2. Edit only the existing profiles in `$PRIVATE/edited.json`. Review capabilities,
+   exact resources, placeholder values and binding restrictions. Preserve profile
+   names, service and identity, feed/trust, pin, enabled state and all other fields.
+   Review the diff in the private terminal. It can contain sensitive host details.
+   Never paste it into a ticket.
+
+   ```bash
+   .venv/bin/python -B -E -m runner.updates.cli apply-grant \
+     --enrollment "$ENROLLMENT" --edited "$PRIVATE/edited.json"
+   ```
+
+3. Check both authority hashes, every changed grant field, effective policy diff
+   and old/new policy hashes. A dormant capability can change authority even when
+   policy text is identical. For an intended change, repeat with `--apply`, review
+   again and type the displayed runner UUID when prompted. No unattended override
+   is provided.
+
+   ```bash
+   .venv/bin/python -B -E -m runner.updates.cli apply-grant \
+     --enrollment "$ENROLLMENT" --edited "$PRIVATE/edited.json" --apply
+   ```
+
+4. Expect `committed`, a new boot, the same UUID, release and agents, and the
+   reviewed policy hashes. Check passive readiness as at enrollment. A busy
+   installation, stale review, config drift, invalid grant or failed drain needs
+   investigation or a later retry. Do not cancel work. The command takes the
+   installation and settings locks, closes admission, drains and verifies the
+   service binding. After stopping only that runner it replaces the rendered
+   profiles, seal, metadata and enrollment under a durable recovery record.
+   It verifies startup before reopening admission. The release SHA, vendor files,
+   bootstrap, unit files, SQLite history, schedule, pin, quarantine and trust
+   floor stay unchanged. A previously blocked feed still requires separate
+   investigation and the normal owner retry procedure.
+
+### Grant recovery and reversal
+
+A failed start or verification attempts to restore the prior enrollment, profiles
+and seal and verify a fresh boot. A `rolled_back` result means the edit failed.
+If the command is interrupted, wait for it to exit and check `status` with the
+same CLI in a separate owner terminal. An unfinished grant transaction reports
+`needs_attention` with `grant_pending`. The original protocol-1 timer leaves
+admission closed across reboots.
+
+```bash
+.venv/bin/python -B -E -m runner.updates.cli status --enrollment "$ENROLLMENT"
+```
+
+Only for a pending grant, restore the prior grant with the same CLI.
+
+```bash
+.venv/bin/python -B -E -m runner.updates.cli recover-grant --enrollment "$ENROLLMENT"
+```
+
+Confirm the runner UUID and restored hashes. Before stop intent, recovery
+releases admission without a restart.
+After stop intent it repeats restoration and verifies startup. If restoration fails
+or the journal or installed files have unexpected changes, preserve the private
+journal and investigate before retrying. Never delete the hold, hand-edit hashes,
+force a release rollback or rerun enrollment. A terminal transaction takes precedence
+over a stale receipt or leftover grant file after a reporting failure.
+
+To reverse a committed change, copy the **current** enrollment again and transfer
+only the desired prior grants from the saved original. Review and apply as above.
+This change seals the active release only. It resets the release rollback target
+so a rollback cannot silently reinstate former permissions. Earlier cached releases
+retain their old authority and fail closed on reuse. Keep bootstrap and recovery
+anchors. If a cached release blocks staging, request a compatible fresh release
+instead of deleting a retained generation. Future releases use the new grant
+and can roll back to the newly sealed generation.
 
 ## One report per release, quiet per-host evidence
 

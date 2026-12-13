@@ -11,6 +11,7 @@ from pathlib import Path
 from byteforge_loki_logging import flush_logging
 
 from ..logging_setup import setup_logging
+from . import grants
 from .bundle import validate_owner
 from .collector import Source, collect
 from .engine import Engine
@@ -18,17 +19,21 @@ from .enroll import delegate_worker, launch, prepare
 from .launchd import load_environment, prepare_recovery_unit
 from .models import Enrollment, Receipt, UpdateError
 from .reports import publish_local
-from .state import current, emit, installation_lock, public_status, save, transaction
+from .state import current, emit, installation_lock, public_status, save, settings_lock, transaction
 from .worker import tick
 
 
 async def rollback(path: Path) -> None:
     owner = Enrollment.load(path)
     validate_owner(owner)
-    with installation_lock(owner):
+    with installation_lock(owner), settings_lock(owner):
+        if Enrollment.load(path) != owner:
+            raise UpdateError("owner_changed")
         root = Path(owner.root)
         intent = transaction(root)
-        if intent is None:
+        if intent and intent.pending_grant:
+            raise UpdateError("use_recover_grant")
+        if intent is None or intent.previous == intent.candidate:
             raise UpdateError("no_previous_generation")
         if intent.phase == "needs_attention":
             await Engine(owner).restore(intent)
@@ -42,6 +47,16 @@ async def rollback(path: Path) -> None:
 
 def settings(args: argparse.Namespace) -> None:
     owner = Enrollment.load(args.enrollment)
+    with settings_lock(owner):
+        if Enrollment.load(args.enrollment) != owner:
+            raise UpdateError("owner_changed")
+        intent = transaction(Path(owner.root))
+        if intent and intent.pending_grant:
+            raise UpdateError("use_recover_grant")
+        update_settings(args, owner)
+
+
+def update_settings(args: argparse.Namespace, owner: Enrollment) -> None:
     if args.action in {"enable", "disable"}:
         owner = replace(owner, enabled=args.action == "enable")
     elif args.action == "pin":
@@ -87,10 +102,23 @@ async def execute(args: argparse.Namespace) -> None:
             if args.action == "repair-launchd":
                 raise UpdateError("repair_installation_busy") from None
             pass  # Another update owns the installation. The timer revisits later.
+    elif args.action == "apply-grant":
+        await grants.run(args.enrollment, args.edited, args.apply)
+    elif args.action == "recover-grant":
+        await grants.run(args.enrollment, None, False)
     elif args.action == "rollback":
         await rollback(args.enrollment)
     elif args.action == "status":
-        print(json.dumps(public_status(Path(Enrollment.load(args.enrollment).root))))
+        root = Path(Enrollment.load(args.enrollment).root)
+        intent = transaction(root)
+        if intent and intent.pending_grant:
+            print(
+                json.dumps(
+                    {"phase": intent.phase, "reason": "grant_pending", "release": intent.previous}
+                )
+            )
+        else:
+            print(json.dumps(public_status(root)))
     else:
         settings(args)
 
@@ -123,6 +151,24 @@ def main() -> None:
             child.add_argument("--acknowledge-owner-recovery", action="store_true")
         if name == "pin":
             child.add_argument("--release", required=True)
+    grant = sub.add_parser(
+        "apply-grant",
+        help="Review an edited enrollment in a separate owner terminal",
+        description="Show private grant changes and policy hashes. Ticket sessions prohibited.",
+    )
+    grant.add_argument("--enrollment", type=Path, required=True, help="Live enrollment.json")
+    grant.add_argument(
+        "--edited", type=Path, required=True, help="Private copy with profile edits only"
+    )
+    grant.add_argument(
+        "--apply", action="store_true", help="Confirm interactively, drain and restart"
+    )
+    recovery = sub.add_parser(
+        "recover-grant",
+        help="Owner only: restore an interrupted grant change",
+        description="Use the installed enrollment and private journal from a separate owner terminal.",
+    )
+    recovery.add_argument("--enrollment", type=Path, required=True)
     report = sub.add_parser("report")
     report.add_argument("--receipts", nargs="+", type=Path, required=True)
     report.add_argument("--output", type=Path, required=True)
@@ -153,6 +199,8 @@ def main() -> None:
                 emit(owner, Receipt(owner.runner_id, "feed", "blocked", reason, 0))
             except Exception:
                 pass  # A broken enrollment cannot safely identify a receipt destination.
+        if args.action in {"apply-grant", "recover-grant"} and isinstance(exc, BlockingIOError):
+            reason = "installation_busy"
         print(json.dumps({"error": reason}))
         raise SystemExit(1) from None
     finally:

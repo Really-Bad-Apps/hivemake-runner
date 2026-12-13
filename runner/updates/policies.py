@@ -54,15 +54,21 @@ def render_profile(document: dict, grant: ProfileGrant) -> str:
     return rendered
 
 
-def render(release: Path, owner: Enrollment) -> dict[str, str]:
-    hashes = {}
-    output = release / "rendered"
-    output.mkdir(mode=0o700)
+def compose(release: Path, owner: Enrollment) -> dict[str, str]:
+    profiles = {}
     for name, grant in owner.profiles.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name):
             raise UpdateError("invalid_profile_name")
         document = json.loads((release / "policies" / (name + ".json")).read_text())
-        text = render_profile(document, grant)
+        profiles[name] = render_profile(document, grant)
+    return profiles
+
+
+def render(release: Path, owner: Enrollment) -> dict[str, str]:
+    hashes = {}
+    output = release / "rendered"
+    output.mkdir(mode=0o700)
+    for name, text in compose(release, owner).items():
         atomic_write(output / (name + ".md"), text)
         hashes[name] = digest(text.encode())
     return hashes

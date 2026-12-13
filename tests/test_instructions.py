@@ -180,6 +180,7 @@ async def test_dispatch_lifecycle_guard_without_changing_interactive_sessions(
     assert f"Configured runner run_timeout: {config.run_timeout:g} seconds." in lifecycle
     assert "This limits the session, not an authorized detached job." in lifecycle
     assert seen["blocks"][-1] == "inspect_profile"
+    assert seen["unattended"] == "1"
     assert seen["background_disabled"] == (
         "1" if harness == "claude" else inherited_background
     )

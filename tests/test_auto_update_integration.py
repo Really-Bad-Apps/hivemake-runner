@@ -19,7 +19,7 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from runner.updates import bundle, cli, enroll, github, worker
+from runner.updates import bundle, cli, enroll, github, grants, worker
 from runner.updates.bundle import file_hash, stage
 from runner.updates.engine import Engine, Supervisor
 from runner.updates.manifest import sign, verify
@@ -171,6 +171,14 @@ def github_fixture(monkeypatch, manifest, archive, key=None):
 
     monkeypatch.setattr(github.GitHub, "fetch", local_fetch)
     return manifest
+
+
+def allow_fixture_terminal() -> None:
+    pass
+
+
+def confirm_fixture(owner: Enrollment, action: str) -> None:
+    assert action == "apply"
 
 
 class LocalSupervisor(Supervisor):
@@ -330,6 +338,24 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         def local_engine(enrollment):
             return Engine(enrollment, supervisor)
 
+        if source == "keyless":
+            # Exercise a grant-only restart through the actual generation launcher.
+            # Then the next feed update and its rollback must retain that grant.
+            edited = tmp_path / "edited.json"
+            grant = replace(owner.profiles["read"], restrictions="/host/CLAUDE.md remains binding.")
+            owner = replace(owner, profiles={"read": grant})
+            save(edited, owner)
+            monkeypatch.setattr(grants, "Engine", local_engine)
+            monkeypatch.setattr(grants, "owner_terminal", allow_fixture_terminal)
+            monkeypatch.setattr(grants, "confirm", confirm_fixture)
+            await grants.run(root / "enrollment.json", edited, True)
+            changed = await supervisor.status()
+            assert changed["boot_id"] != before["boot_id"]
+            assert changed["generation"]["release"] == manifest1.sha256
+            assert changed["generation"]["authority"] == owner.authority_hash()
+            assert changed["generation"]["policy_hashes"] != before["generation"]["policy_hashes"]
+            assert not changed["maintenance"]
+            before = changed
         if source in {"github", "keyless"}:
             manifest2 = github_fixture(monkeypatch, manifest2, archive2, key)
         monkeypatch.setattr(worker, "download", local_download)
@@ -342,7 +368,7 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         assert after["generation"]["policy_hashes"] != before["generation"]["policy_hashes"]
         assert not after["maintenance"]
         assert (
-            "Never change services"
+            owner.profiles["read"].restrictions
             in (root / "releases" / manifest2.sha256 / "rendered/read.md").read_text()
         )
         assert original_profile.read_text() == "Original owner profile"
@@ -351,5 +377,6 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         await cli.rollback(root / "enrollment.json")
         assert transaction(root).phase == "committed" and current(root) == manifest1.sha256
         assert Enrollment.load(root / "enrollment.json").pin == manifest1.sha256
+        assert (await supervisor.status())["generation"]["authority"] == owner.authority_hash()
     finally:
         await supervisor.service("stop")

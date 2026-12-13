@@ -93,10 +93,12 @@ class ACPSession:
             raise
 
     def _unattended_env(self) -> dict[str, str]:
-        if self.unattended and self.agent.harness == "claude":
-            # Override inherited values only for dispatcher-owned sessions.
-            return {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}
-        return {}
+        if not self.unattended:
+            return {}
+        environment = {"HIVEMAKE_UNATTENDED": "1"}
+        if self.agent.harness == "claude":
+            environment["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+        return environment
 
     async def _drain_stderr(self):
         # Agent diagnostics can contain prompts, credentials, and source. Drain

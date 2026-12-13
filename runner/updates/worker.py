@@ -23,6 +23,8 @@ def next_delay(failures: int) -> int:
 async def tick(enrollment_path: Path, force: bool = False) -> None:
     owner = Enrollment.load(enrollment_path)
     with installation_lock(owner):
+        if Enrollment.load(enrollment_path) != owner:
+            raise UpdateError("owner_changed")
         root = Path(owner.root)
         engine = Engine(owner)
         try:

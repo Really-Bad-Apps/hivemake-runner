@@ -40,6 +40,7 @@ class Echo(Agent):
         if text == "inspect_profile":
             text = json.dumps({
                 "options": self.session_options,
+                "unattended": os.environ.get("HIVEMAKE_UNATTENDED"),
                 "background_disabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"),
                 "blocks": [block.text for block in prompt],
             })

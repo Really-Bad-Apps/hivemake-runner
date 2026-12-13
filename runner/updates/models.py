@@ -62,6 +62,12 @@ class ProfileGrant:
     resources: dict[str, list[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if (
+            not isinstance(self.capabilities, list)
+            or not isinstance(self.values, dict)
+            or not isinstance(self.resources, dict)
+        ):
+            raise UpdateError("invalid_profile_grant")
         if any(
             cap not in self.capabilities
             or not isinstance(values, list)
@@ -74,8 +80,16 @@ class ProfileGrant:
             or not all(TOKEN.fullmatch(k) and isinstance(v, str) for k, v in self.values.items())
             or not isinstance(self.restrictions, str)
             or not self.restrictions.strip()
+            or "\x00" in self.restrictions
         ):
             raise UpdateError("invalid_profile_grant")
+
+
+def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise UpdateError("duplicate_enrollment_field")
+    return data
 
 
 @dataclass(frozen=True)
@@ -165,7 +179,13 @@ class Enrollment:
 
     @classmethod
     def load(cls, path: Path) -> "Enrollment":
-        data = json.loads(path.read_text())
+        return cls.parse(json.loads(path.read_text(), object_pairs_hook=unique_fields))
+
+    @classmethod
+    def parse(cls, data: dict) -> "Enrollment":
+        if not isinstance(data, dict) or not isinstance(data.get("profiles"), dict):
+            raise UpdateError("invalid_enrollment")
+        data = data.copy()
         data.setdefault("keys", {})
         data["profiles"] = {k: ProfileGrant(**v) for k, v in data["profiles"].items()}
         return cls(**data)
@@ -271,6 +291,12 @@ class Transaction:
     before_boot: str = ""
     inventory: list[dict] = field(default_factory=list)
     reason: str = ""
+
+    @property
+    def pending_grant(self) -> bool:
+        # A release switch always has two distinct IDs. Grant maintenance
+        # reserves the current ID twice so protocol-1 bootstraps stay closed.
+        return self.previous == self.candidate and self.phase == "needs_attention"
 
     def __post_init__(self) -> None:
         if (

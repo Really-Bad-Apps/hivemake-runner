@@ -62,7 +62,20 @@ def schedule(root: Path) -> Schedule:
 @contextmanager
 def installation_lock(enrollment: Enrollment) -> Iterator[None]:
     # Same lock as the legacy manual updater, so paths cannot race each other.
-    path = Path(enrollment.state) / "upgrade.lock"
+    with exclusive(Path(enrollment.state) / "upgrade.lock"):
+        yield
+
+
+@contextmanager
+def settings_lock(enrollment: Enrollment) -> Iterator[None]:
+    # A disable/pin can still interrupt a normal download or drain. Never let
+    # settings overwrite a grant while its enrollment is being replaced.
+    with exclusive(Path(enrollment.root) / "settings.lock"):
+        yield
+
+
+@contextmanager
+def exclusive(path: Path) -> Iterator[None]:
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

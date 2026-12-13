@@ -33,8 +33,9 @@ long jobs untouched; explain detached launch, requester Loki monitoring, interna
 deadline/cleanup, and ask for resubmission without monitoring. Ordinary bounded
 foreground deployment/drain/stop checks retain their installed rules. Do not
 reject a permitted external job merely because its duration exceeds the session
-cap. Existing explicit
-rejection and host authorization rules still apply. The supported runner
+cap. Existing explicit rejection and host authorization rules still apply.
+Never change or recover runner grants from a ticket session, even with approval.
+This requires a separate owner terminal. The supported runner
 self-upgrade handoff remains separate: when authorized by installed policy,
 return its runner_upgrade acknowledgement; its durable supervisor owns completion.
 Before any drain or related deployment mutation, establish that the required
