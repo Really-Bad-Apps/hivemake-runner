@@ -17,7 +17,7 @@ from test_grants import app as app_fixture
 from test_grants import owner as owner_fixture
 from test_launchd_updates import print_fixture
 
-from runner.updates import decisions, engine, grants, launchd, supervisor, worker
+from runner.updates import decisions, engine, grants, launchd, worker
 from runner.updates.integrity import seal, verify_generation
 from runner.updates.models import Enrollment, Schedule, digest
 from runner.updates.policies import render
@@ -57,9 +57,10 @@ def host(app: Installation, monkeypatch: pytest.MonkeyPatch) -> Installation:
     data = json.loads(metadata.read_text())
     data.update(authority=app.owner.authority_hash(), policy_hashes=render(app.release, app.owner))
     (app.root / "bootstrap.json").write_text(json.dumps({"release": app.release.name}))
+    (app.release / ".venv/bin").mkdir(parents=True)
+    (app.release / ".venv/bin/python").symlink_to(sys.executable)
     (app.release / "runner/updates").mkdir(parents=True)
-    for module in (worker, grants, decisions):
-        source = Path(module.__file__)
+    for source in Path(worker.__file__).parent.glob("*.py"):
         (app.release / "runner/updates" / source.name).write_bytes(source.read_bytes())
     monkeypatch.setattr(
         app.service, "recovery_anchor", AsyncMock(return_value=app.release), raising=False
@@ -233,34 +234,6 @@ async def test_sync_transport() -> None:
         assert received == ["/sync", "/redirect", "/oversized"]
     finally:
         await server.cleanup()
-
-
-async def test_systemd_checks_real_timer_binding(
-    host: Installation, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service = supervisor.Supervisor(host.owner)
-    command = (
-        f"{host.release}/.venv/bin/python -B -E -m runner.updates.cli tick --enrollment {host.live}"
-    )
-    properties = f"WorkingDirectory={host.release}\nExecStart={{ argv[]={command} ; }}"
-    monkeypatch.setattr(
-        supervisor,
-        "command",
-        AsyncMock(
-            side_effect=[
-                "active",
-                properties,
-                "inactive",
-                properties,
-                "active",
-                properties.replace("tick", "launch"),
-            ]
-        ),
-    )
-    assert await service.recovery_anchor() == host.release
-    for _ in range(2):
-        with pytest.raises(decisions.UpdateError, match="policy_timer"):
-            await service.recovery_anchor()
 
 
 async def test_launchd_checks_loaded_and_disk_timer(

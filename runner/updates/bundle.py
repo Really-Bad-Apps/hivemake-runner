@@ -280,6 +280,13 @@ async def stage(archive: Path, manifest: Manifest, owner: Enrollment) -> Path:
         # Only an incomplete, never-current generation can be removed by the caller's lock.
         if (root / "current.json").exists() and current(root) == manifest.sha256:
             raise UpdateError("active_generation_incomplete")
+        for name in ("bootstrap.json", "timer-recovery.json"):
+            reference = root / name
+            if (
+                reference.exists()
+                and json.loads(reference.read_text())["release"] == manifest.sha256
+            ):
+                raise UpdateError("retained_generation_incomplete")
         shutil.rmtree(release)
     required = sum(entry.size for entry in manifest.files.values()) * 2 + manifest.size
     if shutil.disk_usage(root).free < required:

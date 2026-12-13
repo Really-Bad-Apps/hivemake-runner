@@ -65,14 +65,42 @@ def supports_recovery(release: Path) -> bool:
     if metadata["release"] != release.name or digest(content) != metadata["seal_sha256"]:
         return False
     entries = json.loads(content)
-    for module in ("worker", "grants", "decisions"):
-        name = f"runner/updates/{module}.py"
+    interpreter = release / ".venv/bin/python"
+    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+        return False
+    if interpreter.is_symlink():
+        identity = "link:" + os.readlink(interpreter)
+    else:
+        identity = f"{interpreter.stat().st_mode & 0o777}:{digest(interpreter.read_bytes())}"
+    if entries.get(".venv/bin/python") != identity:
+        return False
+    modules = {
+        "cli",
+        "enroll",
+        "worker",
+        "engine",
+        "grants",
+        "decisions",
+        "state",
+        "integrity",
+        "supervisor",
+    }
+    names = {f"runner/updates/{module}.py" for module in modules}
+    names.update(
+        key for key in entries if key.startswith("runner/updates/") and key.endswith(".py")
+    )
+    if (release / "runner/updates/systemd.py").exists():
+        names.add("runner/updates/systemd.py")
+    for name in names:
         path = release / name
         if path.resolve() != path or not path.is_file():
             return False
         code = path.read_bytes()
         if entries.get(name) != f"{path.stat().st_mode & 0o777}:{digest(code)}":
             return False
-        if module == "worker" and b"POLICY_RECOVERY_PROTOCOL = 1" not in code.splitlines():
+        if (
+            name == "runner/updates/worker.py"
+            and b"POLICY_RECOVERY_PROTOCOL = 1" not in code.splitlines()
+        ):
             return False
     return True

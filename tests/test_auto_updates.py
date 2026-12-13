@@ -1010,7 +1010,7 @@ async def test_systemd_binding_requires_exact_enrolled_launcher(owner, monkeypat
     root = Path(owner.root)
     (root / "bootstrap.json").write_text(json.dumps({"release": OLD}))
     expected = f"{root}/releases/{OLD}/.venv/bin/python -B -E -m runner.updates.cli launch --enrollment {root}/enrollment.json"
-    command = AsyncMock(return_value=f"{{ path=/python ; argv[]={expected} ; ignore_errors=no ; }}")
+    command = AsyncMock(return_value=f"{{ path={root}/releases/{OLD}/.venv/bin/python ; argv[]={expected} ; ignore_errors=no ; }}")
     monkeypatch.setattr(supervisor, "command", command)
     await engine.Supervisor(owner).binding()
     command.return_value = "{ path=/python ; argv[]=/python another-installation ; }"

@@ -8,6 +8,7 @@ import aiohttp
 from .bundle import command
 from .integrity import generation_path
 from .models import Enrollment, UpdateError
+from .systemd import Timer
 
 
 class Supervisor:
@@ -28,44 +29,13 @@ class Supervisor:
         actual = await command(
             ["systemctl", "--user", "show", self.owner.service, "-p", "ExecStart", "--value"], 10
         )
-        if f"argv[]={expected} ;" not in actual:
+        if actual.count("argv[]=") != 1 or not actual.startswith(
+            f"{{ path={bootstrap}/.venv/bin/python ; argv[]={expected} ; ignore_errors=no ;"
+        ):
             raise UpdateError("service_binding_changed")
 
     async def recovery_anchor(self) -> Path:
-        """Only the timer's loaded tick command can establish recovery support."""
-        root = Path(self.owner.root)
-        unit = "hivemake-update-" + self.owner.runner_id
-        timer = await command(
-            ["systemctl", "--user", "show", unit + ".timer", "-p", "ActiveState", "--value"], 10
-        )
-        properties = await command(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                unit + ".service",
-                "-p",
-                "WorkingDirectory",
-                "-p",
-                "ExecStart",
-            ],
-            10,
-        )
-        directories = [
-            line.removeprefix("WorkingDirectory=")
-            for line in properties.splitlines()
-            if line.startswith("WorkingDirectory=")
-        ]
-        if timer.strip() != "active" or len(directories) != 1:
-            raise UpdateError("policy_timer_unavailable")
-        release = generation_path(root, Path(directories[0]).name)
-        expected = (
-            f"{release}/.venv/bin/python -B -E -m runner.updates.cli tick "
-            f"--enrollment {root}/enrollment.json"
-        )
-        if str(release) != directories[0] or f"argv[]={expected} ;" not in properties:
-            raise UpdateError("policy_timer_changed")
-        return release
+        return (await Timer.inspect(self.owner)).release
 
     async def pid(self) -> str:
         return await command(

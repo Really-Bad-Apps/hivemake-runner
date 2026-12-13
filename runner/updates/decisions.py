@@ -5,19 +5,21 @@ import json
 import logging
 import os
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import aiohttp
 
 from ..registration import OWNER_KEY_ENV
+from ..upgrade_state import atomic_write
 from .bundle import validate_owner
 from .engine import Engine
 from .grants import Approval, GrantChange, hashes, installed, restore_change
-from .integrity import supports_recovery
-from .models import Enrollment, Transaction, UpdateError, canonical, digest
-from .state import current, save, settings_lock, transaction
+from .integrity import generation_path, supports_recovery, verify_generation
+from .models import Enrollment, Manifest, Transaction, UpdateError, canonical, digest
+from .state import blocked, current, save, schedule, settings_lock, transaction
+from .systemd import LEGACY, Timer, remember
 
 logger = logging.getLogger(__name__)
 
@@ -145,21 +147,104 @@ def snapshot(engine: Engine, generation: dict) -> dict:
     }
 
 
+async def migrate_timer(engine: Engine, anchor: Path) -> None:
+    """Only the normal delegated worker may promote its own committed generation."""
+    root, owner = engine.root, engine.owner
+    with settings_lock(owner):
+        release = generation_path(root, current(root))
+        state = schedule(root)
+        manifest = Manifest.parse(json.loads((release / "manifest.json").read_text()))
+        if (
+            owner.pin
+            or not owner.enabled
+            or blocked(root)
+            or release != Path(__file__).resolve().parents[2]
+            or release.name in state.quarantined
+            or anchor.name in state.quarantined
+            or owner.trust != "github"
+            or state.source != owner.feed
+            or owner.feed != "github://Really-Bad-Apps/hivemake-runner"
+            or owner.channel != "stable"
+            or state.keys
+            or state.revoked_keys
+            or manifest.channel != owner.channel
+            or manifest.platform != "linux-x86_64"
+            or manifest.sha256 != release.name
+            or manifest.sequence != state.sequence
+            or digest(canonical(asdict(manifest))) != state.sequence_digest
+        ):
+            raise UpdateError("policy_timer_release_held")
+        metadata = verify_generation(release, owner)
+        if metadata["revision"] != manifest.revision or not supports_recovery(release):
+            raise UpdateError("policy_timer_recovery_missing")
+        timer = await Timer.inspect(owner)
+        if timer.release != anchor:
+            raise UpdateError("policy_timer_changed")
+        await engine.supervisor.binding()
+        pid = await engine.supervisor.pid()
+        status = await engine.supervisor.status()
+        engine.validate_status(status)
+        if (
+            not status["idle"]
+            or status["maintenance"]
+            or str(status["pid"]) != pid
+            or status["generation"] != metadata
+            or status["agents"]["errors"]
+            or not status["agents"]["agents"]
+            or not all(agent["ready"] for agent in status["agents"]["agents"])
+            or Enrollment.load(root / "enrollment.json") != owner
+        ):
+            raise UpdateError("policy_timer_not_idle")
+        validate_owner(owner)
+        await timer.install(owner, release)
+        logger.info("policy_timer_reloaded", extra={"runner_id": owner.runner_id})
+
+
+def timer_status(engine: Engine, reason: str) -> None:
+    """Record transitions separately from release and grant receipts."""
+    path = engine.root / "policy-timer-status.json"
+    try:
+        if path.exists() and json.loads(path.read_text()).get("reason") == reason:
+            return
+        atomic_write(path, json.dumps({"reason": reason, "updated_at": int(time.time())}))
+    except (OSError, ValueError, AttributeError):
+        logger.warning("policy_timer_status_unavailable")
+    logger.info(
+        "policy_timer_status", extra={"runner_id": engine.owner.runner_id, "reason": reason}
+    )
+
+
 async def poll(engine: Engine) -> bool:
-    """Called under installation lock. Only consume a timer cycle for an actual decision."""
+    """Called under installation lock. A timer migration or a decision consumes one tick."""
     key = os.environ.get(OWNER_KEY_ENV, "")
     if not key.startswith("hm_owner_"):
+        timer_status(engine, "owner_key_unavailable")
         return False
     try:
         origin = validate_owner(engine.owner).hivemake_url
         if not origin or not origin.startswith("https://"):
+            timer_status(engine, "https_registration_required")
             return False
         status = await engine.supervisor.status()
         engine.validate_status(status)
         if not status["idle"] or status["maintenance"]:
             return False
-        if not supports_recovery(await engine.supervisor.recovery_anchor()):
+        try:
+            anchor = await engine.supervisor.recovery_anchor()
+            if engine.owner.supervisor == "systemd" and anchor.name in LEGACY:
+                await migrate_timer(engine, anchor)
+                timer_status(engine, "awaiting_next_tick")
+                return True  # Require a fresh timer invocation before syncing policy.
+            if not supports_recovery(anchor):
+                raise UpdateError("policy_timer_recovery_missing")
+            if engine.owner.supervisor == "systemd":
+                # A manager restart may have loaded the override before the record write.
+                remember(engine.owner, anchor)
+        except (OSError, TimeoutError, KeyError, ValueError, TypeError) as exc:
+            reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
+            timer_status(engine, reason)
             return False
+        timer_status(engine, "recovery_verified")
         report = snapshot(engine, status["generation"])
         url = f"{origin}/api/runners/{engine.owner.runner_id}/policy/sync"
         decision = await fetch(url, key, report)

@@ -16,39 +16,17 @@ from .launchd import prepare_units
 from .manifest import accept, verify
 from .models import ACTIVE, Enrollment, Manifest, Receipt, Schedule, UpdateError
 from .state import current, emit, installation_lock, save, switch, transaction
+from .systemd import systemd_units
 
 
 def units(owner: Enrollment, bootstrap: Path) -> None:
     if owner.supervisor == "launchd":
         prepare_units(owner, bootstrap)
         return
-    root = Path(owner.root)
-    directory = root / "units"
+    directory = Path(owner.root) / "units"
     directory.mkdir(mode=0o700, exist_ok=True)
-    worker = "hivemake-update-" + owner.runner_id
-    invocation = f"{bootstrap}/.venv/bin/python -B -E -m runner.updates.cli"
-    common = f"--enrollment {root}/enrollment.json"
-    environment = f"EnvironmentFile={owner.environment}\n" if owner.environment else ""
-    # No PartOf/BindsTo dependency on the runner: it must survive runner stop.
-    atomic_write(
-        directory / (worker + ".service"),
-        "[Unit]\nDescription=HiveMake independent update and recovery\n"
-        "[Service]\nType=oneshot\nUMask=0077\n"
-        f"WorkingDirectory={bootstrap}\n{environment}ExecStart={invocation} tick {common}\n"
-        "TimeoutStartSec=1800\nKillMode=control-group\nEnvironment=PYTHONDONTWRITEBYTECODE=1\n",
-    )
-    atomic_write(
-        directory / (worker + ".timer"),
-        "[Unit]\nDescription=HiveMake update recovery timer\n[Timer]\n"
-        "OnStartupSec=15\nOnUnitInactiveSec=60\nAccuracySec=5\n"
-        f"Unit={worker}.service\n[Install]\nWantedBy=timers.target\n",
-    )
-    atomic_write(
-        directory / "90-hivemake-generation.conf",
-        "[Service]\nExecStart=\n"
-        f"ExecStart={invocation} launch {common}\nWorkingDirectory={bootstrap}\n"
-        "Environment=PYTHONDONTWRITEBYTECODE=1\n",
-    )
+    for name, content in systemd_units(owner, bootstrap).items():
+        atomic_write(directory / name, content)
 
 
 @dataclass(frozen=True)
