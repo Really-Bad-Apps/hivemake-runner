@@ -135,6 +135,35 @@ For new operation classes, use new capability IDs/sections, not a silently broad
 meaning of a baseline ID. Existing project rules and production-test consent remain
 binding.
 
+### Compose-derived admin grant
+
+First install a generation that supports this feature. For initial enrollment
+or an [owner grant change](#change-an-installed-grant), add `compose-derived`
+alongside `ticket-admin` in that profile's capabilities. Merge this example
+into its existing `values` after adapting it to the local host.
+
+```json
+{
+  "HOSTNAME": "example-host",
+  "OS_USER": "foo",
+  "COMPOSE_PROJECT": "/home/foo/docker-compose.yml foo",
+  "OWNED_SERVICES": "NONE",
+  "HOST_RESERVED_SERVICES": "nginx,proxy"
+}
+```
+
+Review the [file, identity and reservation rules](INSTRUCTION_PROFILES.md#compose-derived-service-ownership)
+and every eligible service before opting in. Preserve all other values, resources
+and restrictions including Git approvals. The optional vendor section emits the
+reservation line only for opted-in owners. The sealed policy and grant preview
+show the declaration with NONE. The runner validates scope during staging and
+grant preparation, then fills the list in memory at session start. File membership
+changes affect the session hash without changing the installed policy hash or
+authority. No refresh ticket or enrollment change is needed for those changes.
+Use the owner procedure to change reservations or revert to a static list by
+removing the capability and restoring explicit `OWNED_SERVICES`. Never edit the
+installed enrollment or rendered file in place.
+
 ## Build one exact offline bundle
 
 Run all build tooling from the repository's virtual environment. No host fetches Git,

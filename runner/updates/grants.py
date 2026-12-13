@@ -14,7 +14,7 @@ from .bundle import validate_owner
 from .engine import Engine
 from .integrity import generation_path, tree_entries, verify_generation
 from .models import ACTIVE, Enrollment, Transaction, UpdateError, canonical, digest
-from .policies import compose
+from .policies import compose, validate_scope
 from .state import current, installation_lock, save, settings_lock, transaction
 
 
@@ -95,6 +95,8 @@ class GrantChange:
         release = generation_path(root, current(root))
         metadata = verify_generation(release, owner)
         proposed = compose(release, edited)
+        for name, text in proposed.items():
+            validate_scope(name, text)
         paths = {name: release / "rendered" / (name + ".md") for name in proposed}
         if (
             metadata["state_format"] != 1

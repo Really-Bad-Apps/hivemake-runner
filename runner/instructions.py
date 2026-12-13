@@ -4,6 +4,8 @@ import hashlib
 import re
 from dataclasses import dataclass
 
+from .compose_scope import ScopeError, session_policy
+
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 MAX_INSTRUCTION_BYTES = 65536
 
@@ -95,4 +97,12 @@ def load_instructions(name, profiles):
             raise InstructionError("instruction_profile_invalid")
     except (OSError, UnicodeError):
         raise InstructionError("instruction_profile_unreadable") from None
+    if name == "ticket-admin":
+        try:
+            text = session_policy(text)
+        except ScopeError:
+            raise InstructionError("compose_scope_unavailable") from None
+        content = text.encode()
+        if len(content) > MAX_INSTRUCTION_BYTES:
+            raise InstructionError("instruction_profile_too_large")
     return Instructions(name, text, hashlib.sha256(content).hexdigest())

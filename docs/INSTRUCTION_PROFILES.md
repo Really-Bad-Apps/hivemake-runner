@@ -16,8 +16,9 @@ the daemon, credentials, binding and production-test consent requirements.
 
 ## Customize the admin profile before installing it
 
-The runner reads literal Markdown. It **does not substitute variables**, parse
-the scope list, enforce allowed paths, or reject unfilled template placeholders.
+The runner normally reads literal Markdown. The optional Compose declaration
+below is the only dynamic service list. Manual profiles still need their
+placeholders filled in. The runner does not enforce tool or path permissions.
 Replace all `{{...}}` markers yourself in a host-specific copy. Use explicit
 lists and absolute paths; write NONE for a category that is not allowed. The
 template instructs the agent not to change anything if markers remain, but the
@@ -39,12 +40,74 @@ A host's no-remote repository does
 not establish a push policy for other hosts. Protected runner/MCP/instruction
 files remain excluded even when located inside a generally editable directory.
 
+Ticket authors should state actual user restrictions and identify any specific
+source repository they cover. When the user gave no Git direction, leave local
+configuration history to the installed host rules. For example, a host that
+requires a scoped commit may make it with the matching installed permission,
+all required approvals and an isolated diff, even under a no-push rule. A
+local-only repository alone grants nothing. Honor an explicit no-commit
+instruction and report the uncommitted edit when allowed. If that would violate
+a required commit rule, stop before editing and seek human resolution. Never
+assume an unqualified ban applies only to source. These are instructions to
+the agent. The runner neither executes Git nor classifies ticket language.
+
 The generic template retains required passive deployment/drain/stop evidence.
 It separately permits the bounded genuinely read-only endpoint probes described
 below. Production testing outside that allowance still requires Jason's express
 consent for the specific activity and target host.
 It also follows the current dispatch contract: return the result for the
 dispatcher to apply, rather than directly mutating tickets through MCP tools.
+
+## Compose-derived service ownership
+
+Static lists remain the default. Use this option only when the host owner
+controls **every** change to service membership in one local Compose file.
+Each new key becomes eligible for ticket-requested deployment automatically
+unless reserved. Reserve infrastructure and services with different owners
+or stricter rules, including future names. Keep a static list for mixed
+ownership, untrusted checkouts or stacks that need more complex resolution.
+
+For enrolled installations use the [owner grant procedure](AUTO_UPDATES.md#compose-derived-admin-grant).
+For a manually installed `ticket-admin` profile, use the current template and
+runner together. Fill the existing four fields as shown and add exactly one
+reservation line in the installed host scope. Keep all other fields and limits.
+
+```text
+- Host: example-host
+- Execution OS user: foo
+- Compose file and project: /home/foo/docker-compose.yml foo
+- Owned services eligible for ticket-requested deployment: NONE
+- Compose-derived reserved services (v1): nginx,proxy
+```
+
+The host and account must match the runner's exact OS hostname and effective
+user. Specify a canonical absolute path with no spaces, one space and the
+lowercase project name used with `-p`. A literal top-level `name` must match
+if present. Reservations are comma-separated exact, case-sensitive service
+keys without spaces. Use `[]` only to explicitly reserve nothing. A file
+containing only reserved services yields NONE. No static fallback is merged.
+
+The runner reads a single local regular file up to 1 MiB, owned by root or
+the runner account, without symlinks, hard links or group/other write access.
+Use trusted parent directories owned by root or the runner account without
+group/other write access (sticky directories such as `/tmp` are recognized).
+Use a nonempty services mapping with literal string keys starting with an ASCII
+letter or digit and containing only letters, digits, periods, underscores or
+hyphens. Quote YAML boolean or numeric names. NONE is reserved. Each service
+must have its own nonempty mapping. Duplicate scope keys, YAML merges at the scope
+or service-definition level, includes and extends are unsupported.
+
+Discovery and new sessions read the file without invoking Docker, evaluating
+variables, loading env files or reading ticket data. Only sorted service names
+enter the list. Profiles and running state do not filter file membership.
+An invalid declaration or unreadable scope makes the binding unavailable.
+The session hash covers the delivered text (64 KiB maximum). Existing sessions
+retain their snapshot. Close them when changing ownership. Verify actual
+Compose validity and local project, file and service identity before mutation.
+Stop on drift or ambiguity. No new authority to edit the file, change service
+membership, affect dependencies, restart the control plane or push is implied.
+This mechanism shares the runner's trust in its OS account. It cannot isolate
+another writer with that account's access or enforce an agent's shell commands.
 
 ## Bounded read-only probes (9908a97f)
 

@@ -163,12 +163,41 @@ unresolved, perform no operational changes; report the incomplete profile and
 request a separately launched human-driven session. This is an instruction to
 you, not a placeholder-validation feature of the runner.
 
-This profile permits commits within the configured repository and ticket scope;
-being an unattended runner is not itself a reason to refuse a commit. Existing
-host approval requirements still apply, and approval already given for the work
-must not be requested again. Push permission must be separately configured by
-the owner. The existence of a remote is not permission to push. Permissions
-granted on another host, including Vulcan, do not apply here.
+## Git decisions
+
+Use the installed Git commit permission above only in the named owned repository
+and only when host rules also permit the commit. NONE, a denial or a missing
+grant means no standing permission. A ticket, a local-only repository and the
+absence of a remote grant no commit permission. Honor explicit user or human
+prohibitions and all approval requirements. Never treat a deployment approval
+as commit approval. Do not ask again for exact approval already given.
+
+An explicit source-only restriction applies to that source repository. Where
+the creator leaves local configuration history to host policy, follow the
+installed workflow, including a required scoped commit when permitted. A
+no-push instruction always forbids pushing and by itself says nothing about
+local commits. Never dismiss an unqualified "no commits" as boilerplate. Leave
+the edit uncommitted and report it if allowed. If scope is unclear or a
+required commit conflicts with a restriction, stop before the affected edit
+and seek clarification or human resolution. Recheck corrections before committing.
+Push requires separate installed permission and host authorization. No local
+commit permission, ticket or remote grants push rights.
+
+## Compose-derived scope
+
+This section applies only with an installed Compose-derived reservation line.
+Only the runner may populate the list. Use only exact names in the current
+session list. NONE grants no services. Reserved services are excluded. Never
+derive additional names yourself or use a ticket, environment override,
+alternate file, profile, project, Docker context or container name to expand
+scope. Never add, remove or rename service keys, alter ownership inputs or
+introduce includes or overrides under this grant. Even a permitted image edit
+must preserve service membership. Before any Compose mutation verify the local
+host/account, explicit file and project (-f and -p), valid Compose configuration,
+current membership and any existing container's Compose project/service and file
+labels. On drift, missing evidence or ambiguity, stop and request owner review.
+This list grants no separate file, maintenance, control-plane, reserved-service
+or other permission.
 
 ## Allowed within that scope
 
@@ -219,10 +248,11 @@ granted on another host, including Vulcan, do not apply here.
   and follow the installed cron policy. If there is no existing crontab, record
   that rather than treating an unrelated read failure as an empty crontab.
   Do not assume cronwrap is installed or remove required reporting variables.
-- Commit ticket-related changes in the named configuration repository, respecting
-  existing host approval requirements. Limit commits to your changes; never
-  sweep up other work. Push only when separately authorized by the installed
-  push permission and existing host rules.
+- Follow Git decisions above. Review git status and staged and unstaged diffs.
+  Stage only your authorized ticket changes by explicit path or hunk. Never use
+  git add -A or git add . and never commit unrelated work or secrets. If the
+  changes cannot be isolated safely, stop. Report the local commit or remaining
+  diff and whether anything was pushed.
 
 Before a deployment or other irreversible step, confirm the current ticket
 brief and corrections using the permitted read path. Check that the affected
@@ -588,6 +618,9 @@ extent and material risks so the human can approve a concrete request.
 Approval is not transferable to another task, host, service or wider rollout.
 
 The following boundaries remain in force even with verified approval:
+- Respect explicit human prohibitions, host Git restrictions, required approvals
+  and no-push rules. Never modify the scope declaration or service membership
+  under Compose-derived authority.
 - Do not change your own policy, credentials, harness, runner configuration,
   autonomy or execution limits, except the existing supported runner-upgrade
   procedure above.
