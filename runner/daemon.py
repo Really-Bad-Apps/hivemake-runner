@@ -10,6 +10,7 @@ import socket
 import stat
 from contextlib import suppress
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 from aiohttp import web
@@ -25,6 +26,7 @@ from .store import Store
 from .updates import control as update_control
 from .updates.state import receipt_snapshot
 from .upgrade_state import UPGRADE_PROTOCOL
+from .worker_control import current_run, reserve_deployment
 
 
 @web.middleware
@@ -114,7 +116,9 @@ def create_control_app(manager):
         if sock is None or sock.family != socket.AF_UNIX:
             raise RunnerError("local_socket_required", 403)
         if request.method == "POST":
-            plan = await upgrade_control.request_upgrade(manager, await request.json())
+            plan = await upgrade_control.request_upgrade(
+                manager, await request.json(), partial(current_run, manager, sock)
+            )
             return web.json_response(asdict(plan), status=202)
         return web.json_response({
             "boot_id": manager.boot_id, "pid": os.getpid(),
@@ -126,6 +130,12 @@ def create_control_app(manager):
             "debug_local": os.environ.get("DEBUG_LOCAL", "true").lower() == "true",
             "agents": manager.discovery,
         })
+
+    async def deployment(request: web.Request) -> web.Response:
+        if request.can_read_body or request.query_string:
+            raise RunnerError("unexpected_deployment_input")
+        sock = request.transport.get_extra_info("socket")
+        return web.json_response(reserve_deployment(manager, sock))
 
     async def update_maintenance(request: web.Request) -> web.Response:
         sock = request.transport.get_extra_info("socket")
@@ -148,6 +158,7 @@ def create_control_app(manager):
             web.post("/update-maintenance", update_maintenance),
             web.get("/maintenance", maintenance),
             web.post("/maintenance", maintenance),
+            web.post("/deployment/reserve", deployment),
             web.put("/attachments/{attachment_id}", retired_terminal_reply),
             web.get("/attachments/{attachment_id}", retired_terminal_reply),
             web.delete("/attachments/{attachment_id}", retired_terminal_reply),

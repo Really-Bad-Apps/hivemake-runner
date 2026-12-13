@@ -1,10 +1,10 @@
 # Host-enabled HiveMake deployment from its own runner session
 
-Review draft, 2026-11-21 UTC. Local validation authorized by Jason; this draft
+Review draft, updated 2026-12-13 UTC. Local validation authorized by Jason. This draft
 does not itself authorize installation, commit/push or production tests.
 The generic profile remains DISABLED. This document is a procedure contract and
-Apollo installation brief, not an executable deployment helper. No runtime changes
-are included. Contributions requested by Jason Byteforge (@jmazzahacks).
+Apollo installation brief. It requires the runner's local reservation endpoint.
+Contributions requested by Jason Byteforge (@jmazzahacks).
 
 ## Scope and activation
 
@@ -45,8 +45,8 @@ locally in SQLite independently of HiveMake API availability. However, runner
 shutdown cancels active tasks, and startup marks unfinished ordinary runs
 interrupted. Neither component repairs containers after a failed deployment.
 
-Apollo's `max_sessions: 1` prevents another local session while the deployment
-session exists. It is NOT a global dispatcher admission freeze: the dispatcher
+The runner reserves local admission for this deployment until the dispatched
+worker finishes cleanup. Keep Apollo's `max_sessions: 1` as well. The dispatcher
 serves other runners and can create pending rows. Keep `run_timeout: 1800`, runner
 identity, credentials, bindings, autonomy and daemon unchanged. Do not misuse
 runner self-upgrade or create a detached shell/systemd job for this operation.
@@ -60,18 +60,16 @@ runner self-upgrade or create a detached shell/systemd job for this operation.
    exception, host/account/compose identity and procedure revision. Verify deployed
    dispatcher/runner versions implement the recovery behavior below; local source
    evidence alone does not establish the deployed version's behavior.
-2. Capture a private plan keyed by ticket UUID and execution UUID: runner ID,
+2. Reserve local admission using the execution identity procedure below.
+   Capture a private plan keyed by ticket UUID and execution UUID: runner ID,
    agent binding, current session ID, start time (Unix seconds), immutable target
    digest, each affected service's actual prior image ID/digest, image/config
    compatibility, container IDs, health/restarts and source image fields. Preserve
    unrelated uncommitted compose changes. Store no credentials in the report.
-3. Establish the execution UUID from trusted runner context and match it to the
-   exact ticket, runner, agent binding and local active session. Compare the local
-   persisted run and the server's execution record using installed read-only
-   commands. Do not select the sole row by count or guess from ticket notes.
-   `HIVEMAKE_RUN_ID` is only supplied in current code when self_upgrade is
-   configured; absence requires another reviewed identity source, not an inferred
-   UUID or enabling self_upgrade. Unknown identity means stop before mutations.
+3. Match the runner's proof to the exact ticket, runner, agent binding and
+   local active session. Compare with the server's execution record. Never
+   select a row by count, environment, prompt or ticket note. Unknown identity
+   means stop before service changes.
 4. Check all other active runner executions (`pending`, `submitting`, `running`)
    across the dispatcher, using a complete read, not a truncated list. Wait only
    while the dispatcher is still available to finish them. Bound this wait by the
@@ -135,7 +133,8 @@ acting. Completion events themselves are evaluated during the bounded drain.
 Preflight while it runs, then stop ONLY the named dispatcher using the installed
 bounded stop command. Wait for process/container exit, with no replacement or
 second dispatcher. SIGTERM may finish a tick and admit another execution AFTER
-preflight. Therefore re-read the complete active set AFTER confirmed exit and
+preflight. Reconfirm the reservation immediately before stopping the dispatcher
+and again AFTER confirmed exit. Re-read the complete active set after exit and
 compare exact identities again. A pre-stop observation is never the final gate.
 
 If another pending/submitting/running record appears, do not wait for it while
@@ -286,7 +285,20 @@ There is no rollback choice or rollback-readiness gate. Local tag serialization,
 passive health checks and bounded interruption recovery remain prerequisites.
 No live compose edits are made here.
 
-## Exact Apollo owner installation brief (not sent or authorized for execution)
+## Upgrading an installed Apollo procedure
+
+Release and activate a compatible runner first. An older daemon has no
+reservation route. Stop on missing support, even if the old procedure remains
+enabled. A separate authorized owner session must merge this identity step
+into the current local procedure (including the apollo-r2 drain corrections),
+preserve the complete active-set query and all tighter host restrictions, and
+record the new revision and hashes in both declarations. Use the installed
+owner grant workflow for sealed profiles. Never edit rendered generations.
+Keep deployment disabled during a mismatch. Use a fresh dispatched session
+only after separate rollout authorization. A daemon update alone does not
+update host instructions, resume a ticket or authorize any rotation.
+
+## Original Apollo owner installation brief (historical anchors for first install)
 
 Install in a separately authorized human-driven owner session. Re-read current
 files and compare the evidence below; line numbers are anchors, not a blind patch.
@@ -360,29 +372,48 @@ reference_cognee_rotation_drain.md; /home/foo/docker-compose.yml lines137–255;
 compose commits a5e6e01/038f6e4 and :128 history; ticket4ab774b4; runner.yaml.
 These are owner-reported records, not files or running processes inspected here.
 
-The initial owner-driven deployment and grace180 installation are complete. The
-next approval is for the exact host policy/profile installation described above,
-including the risk that hard runner failure leaves services down for owner recovery.
-Keep the scoped policy default DISABLED until that installation is approved and
-the owner records matching hashes and installed command bindings. No new runtime
-maintenance framework is proposed. Local fixtures below do not test model policy
-compliance or authorize production synthetic traffic.
+The initial owner-driven deployment and grace180 installation are complete.
+Ticket `83d7f75d-9677-449a-b0e5-21a546294cd4` records the original exception.
+That installation predates the local reservation endpoint. The historical
+rehearsal below did not exercise this endpoint. Before adoption, review the
+installed runner, kernel support and command ancestry as well as the procedure
+and both policy declarations. A hard runner failure can still leave services
+down for owner recovery. Production tests require separate consent.
 
-### Execution identity: source mapping established
+### Execution identity and local admission
 
 `hivemake-server/lib/ticket_dispatcher.py::advance` submits
 PUT /executions/{runner_executions.id}. `hivemake-runner/runner/manager.py::dispatch`
-passes that UUID to submit(run_id=execution_id). `_execute` supplies that run ID
-as HIVEMAKE_RUN_ID when auto_close AND self_upgrade are configured. Thus the IDs
-are equal on this code path. Do not enable self_upgrade to obtain an ID. Missing
-context or incompatible deployed source blocks the exception.
+passes that UUID to submit(run_id=execution_id). The runner binds it to the
+calling process in both automatic and legacy update modes.
 
-Read the local store with sqlite3.connect('file:.../runs.sqlite3?mode=ro', uri=True),
-never Store(), whose constructor changes unfinished runs. Select only id, status,
-json_extract(body,'$.agent_id'), json_extract(body,'$.session_id') and
-json_extract(body,'$.created_at') WHERE id=? using the validated context UUID.
-Do not print body/prompt/transcripts. The active local session must match the
-runner's read-only run/session record; a SQLite row alone does not prove liveness.
+From a foreground command under the live dispatched adapter use the
+private Unix socket from the installed runner configuration. Replace SOCKET
+with its absolute path. Send no body, identifiers, query parameters or tokens.
+
+```sh
+curl -q --noproxy '*' --unix-socket SOCKET --max-time 5 --fail --silent --show-error \
+  --request POST http://localhost/deployment/reserve
+```
+
+Require HTTP 200 and a complete JSON object. Match `runner_id` and `agent_id`
+to the enabled host binding. Record `boot_id`, `session_id`, `run_id` (execution
+UUID) and `created_at`. Validate UUIDs and compare every field on each repeat.
+The daemon checks the kernel peer, live ticket-admin dispatch, active session
+and sole persisted running record before reserving admission without yielding.
+The reservation cannot displace work. It blocks new local sessions and runs
+until worker cleanup, including cancellation. Repeating the POST from this
+worker rechecks the proof. There is no manual unlock. Loss of the daemon ends
+the session and its proof. Never reuse the receipt after a restart.
+
+Linux SO_PEERPIDFD (6.5+) and readable /proc ancestry are required. Orphaned
+commands, older daemons and unsupported kernels fail closed. A shell may start
+a new POSIX session if the parent chain remains intact. Missing or inconsistent
+proof blocks rotation. After any action follow the interruption rules below. Never
+enable self-upgrade, restart a runner or infer an identity to get past this
+gate. Local reservation grants no deployment permission and cannot drain
+other runners. Retain the independent session read and server checks below.
+
 The stored `created_at` is an ISO UTC string in this existing runner version;
 parse it once to Unix seconds for the absolute deadline. There is no `started_at`
 field. A missing/unparseable timestamp blocks deployment rather than restarting
@@ -390,7 +421,7 @@ the budget at the current time. Require the read-only runner response from
 `GET /sessions/{session_id}` on its installed private Unix socket to have matching
 `id`, `agent_id`, `active_run` and `status="open"`. Use the socket path from the
 installed runner configuration; do not use the session-creation or upgrade APIs.
-The Unix-socket read uses the existing control API and does not create work.
+The session read creates no work.
 
 Before and after dispatcher exit, use a read-only, bounded SQL statement with
 explicit columns and NO LIMIT. Exact source-compatible query:
@@ -460,7 +491,8 @@ Do not feed this document directly to a shell.
 1. Preload images, expected digest and same-target recovery plan; preserve private
    compose backup and journal; confirm matching installed policy and all identities.
 2. Proposed bounded `stop -t 30 hivemake-dispatcher`; confirm it has exited, then
-   repeat the complete execution identity query. If a last tick admitted another
+   reconfirm the reservation and repeat the complete execution identity query.
+   If a last tick admitted another
    run, restart exactly the unchanged dispatcher and stop this deployment.
 3. Proposed `stop -t 30 knowledge-beat`, then
    `stop -t 190 hivemake-server hivemake-recall`, requiring old processes already
@@ -556,13 +588,13 @@ was run. Results/events and reproducible scripts are in
 `review-artifacts/deployment-policy-preparation/rotation-results.json` and adjacent
 `check_rotation.py`, `fixture_app.py`, `rotation-events.json` in the workspace.
 
-Before activation the owner reviews installed bindings (runner store/session read,
+Before activation the owner reviews installed bindings (reservation and session read,
 deployed version, complete execution read, observation sources), records procedure
 hashes and confirms separately permitted nginx coordination. Missing binding or
 evidence keeps the exception disabled. Hard failure can strand services; durable
 execution recovery does not restore them automatically.
 
-## Local validation evidence (2026-11-21 UTC)
+## Historical local validation evidence (2026-11-21 UTC)
 
 Current review reran110 runner checks and114 server/documentation checks. The114
 comprise the prior113 dispatcher/recovery/recall tests plus the documented query

@@ -196,10 +196,9 @@ class Upgrade:
 async def execute(args: argparse.Namespace) -> None:
     config = Config.load(args.config)
     if args.action == "request":
-        run_id = os.environ.get("HIVEMAKE_RUN_ID")
-        if not run_id or os.environ.get("HIVEMAKE_RUNNER_SOCKET") != str(config.socket):
-            raise ValueError("request_requires_worker_context")
-        await local(config, {"run_id": run_id, "revision": args.revision,
+        if args.run_id is not None:
+            raise ValueError("unexpected_run_id")
+        await local(config, {"revision": args.revision,
                              "release": str(args.release), "stage_logging": args.stage_logging})
         print(json.dumps({"outcome": "runner_upgrade", "message": "Prepared release handed to independent restart job."}))
         return

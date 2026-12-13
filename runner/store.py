@@ -50,5 +50,14 @@ class Store:
         row = self.db.execute("SELECT body FROM runs WHERE id=?", (run_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
+    def sole_running(self, run: dict) -> bool:
+        rows = self.db.execute(
+            "SELECT id, status, json_extract(body, '$.agent_id'), "
+            "json_extract(body, '$.session_id'), json_extract(body, '$.created_at') "
+            "FROM runs WHERE status IN ('running', 'cancelling') LIMIT 2"
+        ).fetchall()
+        expected = (run["id"], "running", run["agent_id"], run["session_id"], run["created_at"])
+        return rows == [expected]
+
     def close(self):
         self.db.close()

@@ -219,15 +219,23 @@ async def test_valid_request_requires_authorized_dispatcher_and_exact_release(ma
     run = {**run_record(intent), "status": "running"}
     manager.runs[run["id"]] = run
     manager.sessions["session"] = {"auto_close": False}
-    data = {"run_id": intent.run_id, "revision": intent.revision, "release": intent.release, "stage_logging": True}
+    data = {"revision": intent.revision, "release": intent.release, "stage_logging": True}
+    caller = Mock(return_value=run)
     launch = AsyncMock()
     monkeypatch.setattr(upgrade_control, "command", launch)
     with pytest.raises(ValueError, match="dispatcher"):
-        await upgrade_control.request_upgrade(manager, data)
+        await upgrade_control.request_upgrade(manager, data, caller)
+    with pytest.raises(ValueError, match="invalid_upgrade_request"):
+        await upgrade_control.request_upgrade(manager, dict(data, run_id=intent.run_id), caller)
     launch.assert_not_called()
     manager.sessions["session"]["auto_close"] = True
     launch.side_effect = [intent.revision, "", "https://github.com/Really-Bad-Apps/hivemake-runner.git", str(os.getpid())]
-    accepted = await upgrade_control.request_upgrade(manager, data)
+    caller.side_effect = [run, run.copy()]
+    with pytest.raises(ValueError, match="no_longer_running"):
+        await upgrade_control.request_upgrade(manager, data, caller)
+    caller.side_effect = None
+    launch.side_effect = [intent.revision, "", "https://github.com/Really-Bad-Apps/hivemake-runner.git", str(os.getpid())]
+    accepted = await upgrade_control.request_upgrade(manager, data, caller)
     assert accepted.phase == "requested"
     assert read_plan(config.state_dir).run_id == intent.run_id
     # Remove synthetic session before fixture teardown.

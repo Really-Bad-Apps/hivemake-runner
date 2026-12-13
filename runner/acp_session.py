@@ -47,19 +47,19 @@ class ACPSession:
         self.stderr_task = None
         self.closed = False
         self._close_task = None
-        self.maintenance_env = {}
         self.unattended = False
         self.run_timeout: float | None = None
 
     async def start(self):
         # Inherit the host service user's login/config environment. Never copy it
-        # into the API image, REST response, or log.
+        # into the API image, REST response, or log. Discard stale legacy
+        # maintenance variables even if an older service file still sets them.
         self.process = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.agent.workspace,
             env={**{k: v for k, v in os.environ.items()
                     if k not in {"HIVEMAKE_OWNER_API_KEY", "HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET"}
-                    and not k.startswith("LOKI_")}, **self.maintenance_env, **self._unattended_env()},
+                    and not k.startswith("LOKI_")}, **self._unattended_env()},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

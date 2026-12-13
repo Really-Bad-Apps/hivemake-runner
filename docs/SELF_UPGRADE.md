@@ -65,9 +65,22 @@ This remains a behavioral policy within the same OS account, not an OS sandbox.
      --stage-logging
    ```
 
-   The runner injects `HIVEMAKE_RUN_ID` and `HIVEMAKE_RUNNER_SOCKET` into managed
-   dispatcher workers. Requests outside that context are rejected. If the active
-   installation uses a root-level virtual environment, use `bin/python` instead.
+   The CLI uses the configured Unix socket. The daemon identifies the live
+   dispatched worker from its kernel peer and ACP session, checks the upgrade
+   allowlist, and repeats the identity check after staging validation. The
+   request carries no run ID. The independent apply job still uses the durable
+   plan ID. Use a foreground command under the live adapter on Linux with
+   SO_PEERPIDFD support (6.5+) and readable /proc ancestry. Unprovable callers
+   are denied.
+
+   Use the request CLI bundled with the running daemon, including on older
+   installations. Old and new request formats are intentionally incompatible.
+   The restart and verification protocol stays at version 1 so a legacy
+   install can finish its existing handoff to this release. If the installed
+   pair cannot perform the request, stop for separate owner maintenance.
+   Never enable legacy self-upgrade on an auto-update installation.
+   If the active installation uses a root-level virtual environment, use
+   `bin/python` instead.
    `--stage-logging` is only for a ticket requesting local-only logging setup:
    sets `DEBUG_LOCAL=true`, `LOG_LEVEL=INFO` and empties `LOKI_ENDPOINT`,
    `LOKI_USER`, `LOKI_PASSWORD`, `LOKI_CA_BUNDLE_PATH`. Omit it to preserve logging.

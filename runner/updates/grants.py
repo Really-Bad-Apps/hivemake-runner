@@ -19,6 +19,8 @@ from .state import current, installation_lock, save, settings_lock, transaction
 
 
 def owner_terminal() -> None:
+    # Older workers can still launch a staged CLI. Legacy markers can only
+    # deny access here, never establish worker identity or grant authority.
     markers = ("HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET", "HIVEMAKE_UNATTENDED")
     if any(key in os.environ for key in markers) or not (
         sys.stdin.isatty() and sys.stdout.isatty()

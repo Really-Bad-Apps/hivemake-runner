@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -38,20 +39,21 @@ def job_name(run_id: str) -> str:
 
 
 def active(manager: Any) -> bool:
+    if manager.deployment_run is not None:
+        return True
     plan = read_plan(manager.config.state_dir)
     return automatic_active(manager) or (plan is not None and plan.phase in ACTIVE)
 
 
-async def request_upgrade(manager: Any, data: dict) -> UpgradePlan:
+async def request_upgrade(manager: Any, data: dict, caller: Callable[[], dict]) -> UpgradePlan:
     policy = manager.config.self_upgrade
     if policy is None or manager.config_path is None:
         raise ValueError("self_upgrade_not_configured")
-    if not isinstance(data, dict) or set(data) != {"run_id", "revision", "release", "stage_logging"}:
+    if not isinstance(data, dict) or set(data) != {"revision", "release", "stage_logging"}:
         raise ValueError("invalid_upgrade_request")
-    if not isinstance(data["run_id"], str):
-        raise ValueError("invalid_run_id")
-    run = manager.runs.get(data["run_id"])
-    if not run or run["agent_id"] not in policy.agents:
+    run = caller()
+    data = {**data, "run_id": run["id"]}
+    if manager.deployment_run is not None or run["agent_id"] not in policy.agents:
         raise ValueError("upgrade_requires_active_authorized_agent")
     session = manager.sessions[run["session_id"]]
     if not session.get("auto_close") or run["status"] != "running":
@@ -78,7 +80,8 @@ async def request_upgrade(manager: Any, data: dict) -> UpgradePlan:
         raise ValueError("upgrade_service_does_not_own_this_daemon")
     # Recheck after subprocess awaits; a worker may have finished or another
     # request may have reserved maintenance while we validated the candidate.
-    if manager.runs.get(data["run_id"]) is not run or run["status"] != "running":
+    if (caller() is not run or manager.deployment_run is not None
+            or manager.runs.get(data["run_id"]) is not run or run["status"] != "running"):
         raise ValueError("upgrade_execution_no_longer_running")
     previous = read_plan(manager.config.state_dir)
     proposed = UpgradePlan(**data)

@@ -37,10 +37,20 @@ class Echo(Agent):
     async def prompt(self, session_id, prompt, **kwargs):
         self.counts[session_id] += 1
         text = prompt[-1].text
+        if text == "maintenance_probe":
+            # Run a real subprocess inside this adapter's POSIX session.
+            probe = Path(__file__).with_name("maintenance_probe.py")
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, str(probe), start_new_session=True,
+            )
+            if await child.wait():
+                raise RuntimeError("probe_failed")
         if text == "inspect_profile":
             text = json.dumps({
                 "options": self.session_options,
                 "unattended": os.environ.get("HIVEMAKE_UNATTENDED"),
+                "run_id": os.environ.get("HIVEMAKE_RUN_ID"),
+                "runner_socket": os.environ.get("HIVEMAKE_RUNNER_SOCKET"),
                 "background_disabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"),
                 "blocks": [block.text for block in prompt],
             })

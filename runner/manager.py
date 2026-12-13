@@ -32,6 +32,7 @@ class Manager:
         self.config, self.store, self.session_factory = config, store, session_factory
         self.sessions, self.busy, self.tasks, self.cancel_tasks = {}, {}, {}, {}
         self.runs = {}
+        self.deployment_run = None
         self.pending_results = {}
         self.inventory_changed = asyncio.Event()
         self.discovery_task = None
@@ -276,11 +277,6 @@ class Manager:
             if session.get("auto_close"):
                 session["runtime"].unattended = True
                 session["runtime"].run_timeout = self.config.run_timeout
-            if session.get("auto_close") and self.config.self_upgrade:
-                session["runtime"].maintenance_env = {
-                    "HIVEMAKE_RUN_ID": run["id"],
-                    "HIVEMAKE_RUNNER_SOCKET": str(self.config.socket),
-                }
             async with asyncio.timeout(self.config.run_timeout):
                 reason = await session["runtime"].prompt(run["prompt"])
             run["stop_reason"] = reason
@@ -341,6 +337,9 @@ class Manager:
         if session.get("auto_close"):
             await self.close_session(session["id"])
         self.tasks.pop(run["id"], None)
+        if self.deployment_run is run:
+            self.deployment_run = None
+            self.inventory_changed.set()
         log.info("run_finished run_id=%s status=%s", run["id"], run["status"], extra={
             "run_id": run["id"], "session_id": run["session_id"],
             "agent_id": run["agent_id"], "status": run["status"],
