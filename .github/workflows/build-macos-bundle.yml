@@ -14,7 +14,7 @@ jobs:
           path: tooling
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: 013e0194be149bd8379e8272866f5356a41063ba
+          ref: d3d09ea849c21b6b8d371de43563499aadbe7802
           persist-credentials: false
           path: source
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
@@ -35,7 +35,7 @@ jobs:
           python tooling/dev_scripts/build_macos_bundle.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: runner-stable-7-darwin-arm64
+          name: runner-stable-8-darwin-arm64
           path: output/
           if-no-files-found: error
           retention-days: 7
