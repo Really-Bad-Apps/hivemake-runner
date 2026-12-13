@@ -19,7 +19,15 @@ from test_policy_decisions import owner as owner_fixture
 from runner.updates import bundle, decisions, engine, enroll, grants, supervisor, systemd, worker
 from runner.updates.integrity import seal
 from runner.updates.models import Enrollment, Manifest, Transaction, UpdateError, canonical, digest
-from runner.updates.state import blocked, current, save, schedule, switch, transaction
+from runner.updates.state import (
+    blocked,
+    current,
+    directory_lock,
+    save,
+    schedule,
+    switch,
+    transaction,
+)
 
 app = app_fixture
 owner = owner_fixture
@@ -47,6 +55,7 @@ class Manager:
     async def run(self, argv: list[str], timeout: int) -> str:
         assert argv[:2] == ["systemctl", "--user"]
         if argv[2:] == ["daemon-reload"]:
+            assert blocked(self.host.root)
             self.reloads += 1
             assert self.dropin.read_text() == systemd.override(self.host.owner, self.host.release)
             if self.failure == "killed":
@@ -134,7 +143,7 @@ def manager(
         supervisor,
         "command",
         AsyncMock(
-            return_value=f"{{ path={old}/.venv/bin/python ; argv[]={launcher} ; ignore_errors=no ; }}"
+            return_value=f"WorkingDirectory={old}\nExecStart={{ path={old}/.venv/bin/python ; argv[]={launcher} ; ignore_errors=no ; }}"
         ),
     )
     monkeypatch.setattr(systemd, "command", manager.run)
@@ -217,6 +226,7 @@ async def test_retry(manager: Manager, failure: str) -> None:
         "held",
         "busy",
         "launcher",
+        "launcher_cwd",
         "identity",
     ],
 )
@@ -254,6 +264,10 @@ async def test_no_mutation_on_drift(
         )
     if drift == "launcher":
         supervisor.command.return_value = "another launcher"
+    if drift == "launcher_cwd":
+        supervisor.command.return_value = supervisor.command.return_value.replace(
+            "WorkingDirectory=", "WorkingDirectory=/unrelated"
+        )
     if drift == "identity":
         monkeypatch.setattr(app.service, "pid", AsyncMock(return_value="50"))
     await worker.tick(app.live)
@@ -389,3 +403,77 @@ async def test_quarantined_pending_dropin_never_reloads(manager: Manager) -> Non
     await worker.tick(app.live)
     assert manager.reloads == 1
     decisions.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize("drift", ["pid", "quarantine", "interpreter_parent", "added_source"])
+async def test_revalidate_loaded_recovery(manager: Manager, drift: str) -> None:
+    app = manager.host
+    await worker.tick(app.live)
+    assert manager.reloads == 1
+    if drift == "pid":
+        manager.drift = "pid"
+    elif drift == "quarantine":
+        state = schedule(app.root)
+        state.quarantined.append(app.release.name)
+        save(app.root / "schedule.json", state)
+    elif drift == "interpreter_parent":
+        venv = app.release / ".venv"
+        venv.rename(app.root / "other-venv")
+        venv.symlink_to(app.root / "other-venv")
+    else:
+        (app.release / "runner/__init__.py").write_text("# unsealed")
+    await worker.tick(app.live)
+    decisions.fetch.assert_not_awaited()
+    assert not blocked(app.root) and not app.service.actions
+
+
+async def test_busy_user_manager_defers_without_changing_units(manager: Manager) -> None:
+    with directory_lock(manager.directory):
+        await worker.tick(manager.host.live)
+    assert not blocked(manager.host.root)
+    assert not manager.dropin.exists()
+    await worker.tick(manager.host.live)
+    assert manager.reloads == 1
+
+
+@pytest.mark.parametrize("change", ["owner_pin", "dirty", "ambiguous"])
+async def test_late_changes_prevent_reload(
+    manager: Manager, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = manager.host
+
+    async def during_scan(argv: list[str], timeout: int) -> str:
+        if argv[-1] == "*" and manager.dropin.exists():
+            if change == "owner_pin":
+                save(app.live, replace(app.owner, pin=app.release.name))
+            elif change == "dirty":
+                manager.drift = "dirty"
+            else:
+                return f"Id={manager.service}\nNeedDaemonReload=yes\nNeedDaemonReload=no"
+        return await manager.run(argv, timeout)
+
+    monkeypatch.setattr(systemd, "command", during_scan)
+    await worker.tick(app.live)
+    assert manager.dropin.exists() and not manager.reloads
+    assert not blocked(app.root) and transaction(app.root) is None
+    decisions.fetch.assert_not_awaited()
+
+
+async def test_interrupted_after_link(manager: Manager, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = manager.host
+    with monkeypatch.context() as patch:
+        patch.setattr(systemd, "remember", Mock(side_effect=Interrupted))
+        with pytest.raises(Interrupted):
+            await worker.tick(app.live)
+    assert not blocked(app.root) and not manager.reloads
+    inode = manager.dropin.stat().st_ino
+    await worker.tick(app.live)
+    assert manager.reloads == 1 and manager.dropin.stat().st_ino == inode
+
+
+def test_existing_owner_file_cannot_be_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "timer-recovery.json"
+    path.write_text("owner")
+    with pytest.raises(FileExistsError):
+        systemd.publish(path, "replacement")
+    assert path.read_text() == "owner"

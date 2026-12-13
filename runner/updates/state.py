@@ -4,6 +4,7 @@ import fcntl
 import json
 import logging
 import os
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -31,8 +32,25 @@ def transaction(root: Path) -> Transaction | None:
     return Transaction(**json.loads(path.read_text())) if path.exists() else None
 
 
+@contextmanager
+def directory_lock(path: Path, *, shared: bool = False) -> Iterator[int]:
+    """Linux process-lifetime reservation. A killed timer leaves no stale journal."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 def blocked(root: Path) -> bool:
     try:
+        if sys.platform == "linux" and root.exists():
+            # A migrating timer holds this directory exclusively across its final
+            # idle check and reload. The daemon checks it on every admission.
+            with directory_lock(root, shared=True):
+                pass
         intent = transaction(root)
         return intent is not None and intent.phase in ACTIVE
     except (OSError, ValueError, TypeError):

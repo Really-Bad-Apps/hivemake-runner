@@ -66,7 +66,11 @@ def supports_recovery(release: Path) -> bool:
         return False
     entries = json.loads(content)
     interpreter = release / ".venv/bin/python"
-    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+    if (
+        interpreter.parent.resolve() != interpreter.parent
+        or not interpreter.is_file()
+        or not os.access(interpreter, os.X_OK)
+    ):
         return False
     if interpreter.is_symlink():
         identity = "link:" + os.readlink(interpreter)
@@ -86,11 +90,12 @@ def supports_recovery(release: Path) -> bool:
         "supervisor",
     }
     names = {f"runner/updates/{module}.py" for module in modules}
+    # Validate the inventory in both directions, including package initializers
+    # and helpers imported outside runner.updates during journal recovery.
+    names.update(key for key in entries if key.startswith("runner/") and key.endswith(".py"))
     names.update(
-        key for key in entries if key.startswith("runner/updates/") and key.endswith(".py")
+        path.relative_to(release).as_posix() for path in (release / "runner").rglob("*.py")
     )
-    if (release / "runner/updates/systemd.py").exists():
-        names.add("runner/updates/systemd.py")
     for name in names:
         path = release / name
         if path.resolve() != path or not path.is_file():

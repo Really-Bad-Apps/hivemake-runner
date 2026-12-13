@@ -8,7 +8,7 @@ import aiohttp
 from .bundle import command
 from .integrity import generation_path
 from .models import Enrollment, UpdateError
-from .systemd import Timer
+from .systemd import Timer, parse_properties
 
 
 class Supervisor:
@@ -26,9 +26,17 @@ class Supervisor:
             f"{bootstrap}/.venv/bin/python -B -E -m runner.updates.cli launch "
             f"--enrollment {root}/enrollment.json"
         )
-        actual = await command(
-            ["systemctl", "--user", "show", self.owner.service, "-p", "ExecStart", "--value"], 10
+        fields = "ExecStart,WorkingDirectory"
+        raw = await command(
+            ["systemctl", "--user", "show", self.owner.service, "--all", "-p", fields], 10
         )
+        try:
+            values = parse_properties(raw, fields)
+        except ValueError:
+            raise UpdateError("service_binding_changed") from None
+        actual = values["ExecStart"]
+        if values["WorkingDirectory"] != str(bootstrap):
+            raise UpdateError("service_binding_changed")
         if actual.count("argv[]=") != 1 or not actual.startswith(
             f"{{ path={bootstrap}/.venv/bin/python ; argv[]={expected} ; ignore_errors=no ;"
         ):

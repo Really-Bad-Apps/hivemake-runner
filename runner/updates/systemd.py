@@ -2,15 +2,14 @@
 
 import json
 import os
-import tempfile
+import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..upgrade_state import atomic_write
-from .bundle import command
+from .bundle import command, validate_owner
 from .integrity import generation_path, supports_recovery, verify_generation
 from .models import Enrollment, UpdateError
-from .state import schedule
+from .state import current, schedule
 
 # Published Linux bootstrap archive identities from the legacy fleet inventory.
 LEGACY = {
@@ -57,7 +56,15 @@ def override(owner: Enrollment, release: Path) -> str:
 
 async def properties(unit: str, names: str) -> dict[str, str]:
     raw = await command(["systemctl", "--user", "show", "--all", "-p", names, unit], 10)
-    return dict(line.split("=", 1) for line in raw.splitlines() if "=" in line)
+    return parse_properties(raw, names)
+
+
+def parse_properties(raw: str, names: str) -> dict[str, str]:
+    lines = raw.splitlines()
+    fields = dict(line.split("=", 1) for line in lines)
+    if len(fields) != len(lines) or set(fields) != set(names.split(",")):
+        raise UpdateError("systemd_properties_ambiguous")
+    return fields
 
 
 def retained(owner: Enrollment, release: Path) -> str:
@@ -69,7 +76,7 @@ def remember(owner: Enrollment, release: Path) -> None:
     if record.exists() or record.is_symlink():
         check_file(record, retained(owner, release))
         return
-    atomic_write(record, retained(owner, release))
+    publish(record, retained(owner, release))
 
 
 def check_file(path: Path, content: str) -> None:
@@ -84,24 +91,51 @@ def check_file(path: Path, content: str) -> None:
 
 
 def publish(path: Path, content: str) -> None:
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    sync_directory(path.parent.parent)
-    if path.parent.resolve() != path.parent or path.parent.stat().st_mode & 0o022:
-        raise UpdateError("policy_timer_directory_changed")
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".recovery-") as staged:
-        staged.write(content.encode())
-        staged.flush()
-        os.fsync(staged.fileno())
-        os.link(staged.name, path)
-    sync_directory(path.parent)
-
-
-def sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    """Create without replacement and keep every write relative to a checked directory."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        if (
+            not os.path.samestat(os.fstat(fd), path.parent.stat())
+            or path.parent.resolve() != path.parent
+        ):
+            raise UpdateError("policy_timer_directory_changed")
+        if path.suffix == ".conf" and (
+            os.fstat(fd).st_uid != os.getuid() or os.fstat(fd).st_mode & 0o022
+        ):
+            raise UpdateError("policy_timer_directory_changed")
+        temporary = ".recovery-" + secrets.token_hex(16)
+        stage = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(stage, "wb") as stream:
+                stream.write(content.encode())
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.link(temporary, path.name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+        finally:
+            os.unlink(temporary, dir_fd=fd)
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+async def manager_dirty(service: str) -> bool:
+    """A reload is account-wide. Fail closed on ambiguous or unrelated pending state."""
+    raw = await command(
+        ["systemctl", "--user", "show", "--all", "-p", "Id,NeedDaemonReload", "*"], 15
+    )
+    dirty = set()
+    seen = set()
+    lines = [line for line in raw.splitlines() if line]
+    for offset in range(0, len(lines), 2):
+        fields = parse_properties("\n".join(lines[offset : offset + 2]), "Id,NeedDaemonReload")
+        if fields["Id"] in seen or fields["NeedDaemonReload"] not in ("yes", "no"):
+            raise UpdateError("policy_timer_manager_dirty")
+        seen.add(fields["Id"])
+        if fields["NeedDaemonReload"] == "yes":
+            dirty.add(fields["Id"])
+    if service not in seen or dirty - {service}:
+        raise UpdateError("policy_timer_manager_dirty")
+    return bool(dirty)
 
 
 @dataclass(frozen=True)
@@ -142,12 +176,22 @@ class Timer:
             raise UpdateError("policy_timer_unavailable")
         release = generation_path(root, Path(worker["WorkingDirectory"]).name)
         loaded = cls(release, dropin, worker["MainPID"])
+        if loaded.pid != str(os.getpid()):
+            raise UpdateError("policy_timer_identity_changed")
+        if release.name in schedule(root).quarantined:
+            raise UpdateError("policy_timer_release_held")
         loaded.check_command(owner, worker, base)
         record = root / "timer-recovery.json"
         if record.exists() or record.is_symlink():
             # An interrupted reload can leave the original command loaded.
             expected_release = loaded.pending(owner) if release.name in LEGACY else release
             check_file(record, retained(owner, expected_release))
+        elif release != base:
+            # Crash between linking the override and recording it. Only the
+            # current, verified generation can be adopted without a record.
+            if current(root) != release.name:
+                raise UpdateError("policy_timer_unrecorded")
+            verify_generation(release, owner)
         return loaded
 
     def pending(self, owner: Enrollment) -> Path:
@@ -196,23 +240,13 @@ class Timer:
             return
         raise UpdateError("policy_timer_override_changed")
 
-    async def install(self, owner: Enrollment, target: Path) -> None:
-        # Never reload a manager with known pending changes to unrelated units.
-        raw = await command(
-            ["systemctl", "--user", "show", "--all", "-p", "Id,NeedDaemonReload", "*"], 15
-        )
+    async def install(self, owner: Enrollment, target: Path, *, units_fd: int) -> None:
         service = "hivemake-update-" + owner.runner_id + ".service"
-        dirty = set()
-        seen = set()
-        for block in raw.strip().split("\n\n"):
-            fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
-            seen.add(fields["Id"])
-            if fields["NeedDaemonReload"] != "no":
-                dirty.add(fields["Id"])
-        if service not in seen or dirty - {service}:
-            raise UpdateError("policy_timer_manager_dirty")
-        if await Timer.inspect(owner) != self or self.pid != str(os.getpid()):
+        dirty = await manager_dirty(service)
+        if await Timer.inspect(owner) != self:
             raise UpdateError("policy_timer_identity_changed")
+        root = Path(owner.root)
+        active = target.name
         path = self.dropin
         if (Path(owner.root) / "timer-recovery.json").exists():
             # A later runtime may have arrived during a reload outage. Keep the
@@ -229,9 +263,30 @@ class Timer:
         else:
             if dirty:
                 raise UpdateError("policy_timer_manager_dirty")
+            if not os.path.samestat(os.fstat(units_fd), path.parent.parent.stat()):
+                raise UpdateError("policy_timer_directory_changed")
+            try:
+                os.mkdir(path.parent.name, mode=0o700, dir_fd=units_fd)
+            except FileExistsError:
+                pass
+            os.fsync(units_fd)
+            self.check_owner(owner, active)
             publish(path, content)
         check_file(path, content)
         remember(owner, target)
+        await manager_dirty(service)
+        if await Timer.inspect(owner) != self or self.pending(owner) != target:
+            raise UpdateError("policy_timer_changed")
+        self.check_owner(owner, active)
+        if target.name in schedule(root).quarantined or not supports_recovery(target):
+            raise UpdateError("policy_timer_recovery_missing")
         await command(["systemctl", "--user", "daemon-reload"], 30)
         if (await Timer.inspect(owner)).release != target:
             raise UpdateError("policy_timer_reload_pending")
+
+    @staticmethod
+    def check_owner(owner: Enrollment, active: str) -> None:
+        root = Path(owner.root)
+        if current(root) != active or Enrollment.load(root / "enrollment.json") != owner:
+            raise UpdateError("owner_changed")
+        validate_owner(owner)

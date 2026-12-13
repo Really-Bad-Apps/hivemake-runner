@@ -18,7 +18,7 @@ from .engine import Engine
 from .grants import Approval, GrantChange, hashes, installed, restore_change
 from .integrity import generation_path, supports_recovery, verify_generation
 from .models import Enrollment, Manifest, Transaction, UpdateError, canonical, digest
-from .state import blocked, current, save, schedule, settings_lock, transaction
+from .state import blocked, current, directory_lock, save, schedule, settings_lock, transaction
 from .systemd import LEGACY, Timer, remember
 
 logger = logging.getLogger(__name__)
@@ -180,23 +180,24 @@ async def migrate_timer(engine: Engine, anchor: Path) -> None:
         timer = await Timer.inspect(owner)
         if timer.release != anchor:
             raise UpdateError("policy_timer_changed")
-        await engine.supervisor.binding()
-        pid = await engine.supervisor.pid()
-        status = await engine.supervisor.status()
-        engine.validate_status(status)
-        if (
-            not status["idle"]
-            or status["maintenance"]
-            or str(status["pid"]) != pid
-            or status["generation"] != metadata
-            or status["agents"]["errors"]
-            or not status["agents"]["agents"]
-            or not all(agent["ready"] for agent in status["agents"]["agents"])
-            or Enrollment.load(root / "enrollment.json") != owner
-        ):
-            raise UpdateError("policy_timer_not_idle")
-        validate_owner(owner)
-        await timer.install(owner, release)
+        with directory_lock(root), directory_lock(timer.dropin.parent.parent) as units_fd:
+            await engine.supervisor.binding()
+            pid = await engine.supervisor.pid()
+            status = await engine.supervisor.status()
+            engine.validate_status(status)
+            if (
+                not status["idle"]
+                or not status["maintenance"]
+                or str(status["pid"]) != pid
+                or status["generation"] != metadata
+                or status["agents"]["errors"]
+                or not status["agents"]["agents"]
+                or not all(agent["ready"] for agent in status["agents"]["agents"])
+                or Enrollment.load(root / "enrollment.json") != owner
+            ):
+                raise UpdateError("policy_timer_not_idle")
+            validate_owner(owner)
+            await timer.install(owner, release, units_fd=units_fd)
         logger.info("policy_timer_reloaded", extra={"runner_id": owner.runner_id})
 
 

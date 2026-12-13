@@ -551,14 +551,20 @@ It does not install a runner or enroll a host.
    seal and accepted manifest digest. It requires HTTPS registration and the
    existing owner key in the updater environment. A pin, disabled updates,
    blocked retry, quarantine, busy daemon or active journal prevents migration.
-3. Under installation and settings locks it creates only
+3. The worker holds the installation and settings locks. An exclusive lock
+   on the update root closes daemon admission for the final idle check
+   through reload verification. The daemon must report maintenance and
+   idle together. A separate lock on the user unit directory serializes
+   migrations sharing one manager. Process exit releases both locks without
+   modifying the runtime or grant journal. The only new unit file is
    `~/.config/systemd/user/hivemake-update-<UUID>.service.d/90-hivemake-recovery.conf`.
    The override changes WorkingDirectory and ExecStart to run the same tick
    against the same enrollment from the verified generation. It leaves the
    original service, timer, environment, launcher, owner grants and schedule
    intact. This operation neither stops the runner nor starts a new tick.
-   The worker checks for other loaded units reporting NeedDaemonReload and
-   defers on known pending changes. The user manager reload is account-wide.
+   The worker checks for other loaded units reporting NeedDaemonReload
+   before writing and again before reload. It defers on known pending
+   changes or ambiguous manager output. The user manager reload is account-wide.
    Systemd provides no atomic per-unit reload or protection against concurrent
    same-account edits. Do not race owner maintenance with release activation.
 4. Publication uses a flushed file and a no-clobber link. Before reload the
@@ -569,8 +575,8 @@ It does not install a runner or enroll a host.
 5. Check passive `policy_timer_reloaded` and `policy_timer_status` logs. The
    local `policy-timer-status.json` records the most recent transition, not a
    heartbeat. `awaiting_next_tick` means reload succeeded. `recovery_verified`
-   means an idle tick verified the loaded command, interpreter and sealed
-   recovery modules. Missing credentials, an unapproved unit layout, a pending
+   means an idle tick verified the updater PID, loaded command, interpreter
+   and sealed Python sources. A quarantined recovery generation blocks sync. Missing credentials, an unapproved unit layout, a pending
    reload or other failure leaves a reason. A release number alone proves
    neither this binding nor delivery of an amendment. Use the ticket receipt
    for actual policy adoption.
