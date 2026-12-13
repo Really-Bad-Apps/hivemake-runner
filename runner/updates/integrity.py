@@ -56,3 +56,23 @@ def verify_generation(root: Path, owner: Enrollment) -> dict:
     if digest(content) != metadata.get("seal_sha256") or json.loads(content) != tree_entries(root):
         raise UpdateError("generation_integrity_failed")
     return metadata
+
+
+def supports_recovery(release: Path) -> bool:
+    """Verify the retained timer code independently of the current grant authority."""
+    metadata = json.loads((release / "generation.json").read_text())
+    content = (release / "generation-seal.json").read_bytes()
+    if metadata["release"] != release.name or digest(content) != metadata["seal_sha256"]:
+        return False
+    entries = json.loads(content)
+    for module in ("worker", "grants", "decisions"):
+        name = f"runner/updates/{module}.py"
+        path = release / name
+        if path.resolve() != path or not path.is_file():
+            return False
+        code = path.read_bytes()
+        if entries.get(name) != f"{path.stat().st_mode & 0o777}:{digest(code)}":
+            return False
+        if module == "worker" and b"POLICY_RECOVERY_PROTOCOL = 1" not in code.splitlines():
+            return False
+    return True

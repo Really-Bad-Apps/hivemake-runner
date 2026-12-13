@@ -1,8 +1,9 @@
-"""Human-only replacement of the installed grant, without changing release identity."""
+"""Verified owner replacement of the installed grant, without changing release identity."""
 
 import json
 import os
 import sys
+import time
 from dataclasses import asdict, dataclass, replace
 from difflib import unified_diff
 from pathlib import Path
@@ -12,7 +13,7 @@ from ..config import Config
 from ..upgrade_state import atomic_write
 from .bundle import validate_owner
 from .engine import Engine
-from .integrity import generation_path, tree_entries, verify_generation
+from .integrity import generation_path, supports_recovery, tree_entries, verify_generation
 from .models import ACTIVE, Enrollment, Transaction, UpdateError, canonical, digest
 from .policies import compose, validate_scope
 from .state import current, installation_lock, save, settings_lock, transaction
@@ -69,6 +70,12 @@ def profile_entry(text: str) -> str:
 
 def hashes(texts: dict[str, str]) -> dict[str, str]:
     return {name: digest(text.encode()) for name, text in texts.items()}
+
+
+@dataclass(frozen=True)
+class Approval:
+    id: str
+    expires_at: int
 
 
 @dataclass(frozen=True)
@@ -156,13 +163,13 @@ class GrantChange:
             )
         )
 
-    def reserve(self) -> Transaction:
+    def reserve(self, decision_id: str | None = None) -> Transaction:
         # Existing bootstrap workers understand needs_attention: admission stays
         # closed and they never attempt a release switch or quarantine this SHA.
         payload = canonical(asdict(self))
         atomic_write(self.root / "grant-change.json", payload.decode())
         intent = Transaction(
-            str(uuid4()),
+            decision_id or str(uuid4()),
             self.release.name,
             self.release.name,
             self.before.authority_hash(),
@@ -280,10 +287,12 @@ class GrantChange:
             )
         )
 
-    async def apply(self, edited: Path) -> None:
+    async def apply(self, edited: Path | None, *, decision: "Approval | None" = None) -> None:
+        if (edited is None) == (decision is None):
+            raise UpdateError("grant_source_required")
         engine = Engine(self.before)
         await engine.supervisor.binding()
-        intent = self.reserve()
+        intent = self.reserve(decision.id if decision else None)
         try:
             await engine.drain(intent)
             status = await engine.supervisor.status(intent.id)
@@ -295,11 +304,17 @@ class GrantChange:
                 and status["generation"] == self.metadata
             ):
                 raise UpdateError("service_generation_mismatch")
-            if self.check(intent) != self.before or proposal(edited, self.before) != self.after:
+            if self.check(intent) != self.before or (
+                edited is not None and proposal(edited, self.before) != self.after
+            ):
                 raise UpdateError("owner_changed")
             if verify_generation(self.release, self.before) != self.metadata:
                 raise UpdateError("generation_changed")
             await engine.supervisor.binding()
+            if decision and not supports_recovery(await engine.supervisor.recovery_anchor()):
+                raise UpdateError("policy_timer_changed")
+            if decision and time.time() >= decision.expires_at:
+                raise UpdateError("policy_decision_expired")
         except Exception:
             if transaction(self.root) == intent:
                 self.finish(engine, intent, "deferred")
@@ -324,7 +339,11 @@ async def recover(owner: Enrollment) -> None:
         json.dumps({"runner_id": owner.runner_id, "restore_policy_hashes": hashes(change.original)})
     )
     confirm(owner, "restore")
-    engine = Engine(owner)
+    await restore_change(change, intent)
+
+
+async def restore_change(change: GrantChange, intent: Transaction) -> None:
+    engine = Engine(change.before)
     if intent.reason.startswith("grant_stop_"):
         if not intent.before_boot or not intent.inventory:
             raise UpdateError("grant_journal_mismatch")

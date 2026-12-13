@@ -583,9 +583,60 @@ Commands use `--enrollment /absolute/update-root/enrollment.json`:
   release recovery. Use `recover-grant` for a pending grant change.
 - `apply-grant` and `recover-grant` require a separate interactive owner terminal.
 
+## Automatic ticket amendment of a binding restriction
+
+For normal vendor policy changes the existing release path above is sufficient.
+A release preserves the binding appendix even if its template changes.
+For a literal change to that appendix, the assigned developer posts a proposal
+as described in HiveMake server RUNNERS.md. The owner reviews the runner,
+profile and exact wording on the HiveMake ticket and selects **Approve policy
+change** once. The independent timer handles delivery, activation and
+reporting. No owner shell,
+TTY, second approval, host ticket or escalation is involved. A ticket note
+saying the owner agreed has no authority.
+
+The current generation and the generation that runs the timer must both
+support automatic grant recovery. The worker checks the loaded systemd or
+launchd timer binding and its sealed recovery code before sync and again
+before stopping the service. The timer may use a different generation
+from the launch service, for example after a launchd timer repair.
+Legacy bootstraps handle interrupted switches themselves and leave grant
+transactions closed for manual recovery. Updating the current bundle alone
+cannot change that behavior. Older installations need a one-time authorized
+timer upgrade to a retained, recovery-capable generation. Keep that generation
+alongside the original bootstrap even after newer releases become current. The enrolled HTTPS HiveMake origin becomes trusted
+to convey human owner decisions. The timer needs the existing registration
+key in its private service environment. HTTP-only registration, missing
+credentials, disabled updates, and blocked workers do not activate decisions.
+No new per-change secrets or host configuration are required. The existing
+same-account trust assumption still applies. Release signatures and GitHub
+provenance continue to govern bundles independently.
+
+On enabled idle timer ticks, even between daily release checks, the worker
+sends the release, effective profile hashes and an opaque base over HTTPS
+without redirects. The base covers installation identity, sealed authority,
+release, hashes, transaction and a private revision nonce. The server may
+return a single authorized amendment. Only one exact occurrence may change.
+Capabilities, resources, placeholder values, other restrictions and other
+profiles are preserved. For example, replacing a File Friend URL prohibition
+does not grant credential sharing, staging, transfers or database writes.
+
+The worker consumes the base durably in private `policy-attempt.json`, drains
+and reseals the same release using the existing grant transaction, and checks
+the restarted service and generation before reopening admission. A bundle pin
+continues to govern the release. Interrupted automatic transactions restore
+the prior state on the next recovery tick, including while updates are disabled.
+A corrupt journal or failure to restore keeps admission closed. Manual grants
+retain their own recovery path. The next successful idle sync supplies the
+decision UUID and the hashes verified at activation, even if a vendor release
+subsequently changed the live snapshot. Check the ticket for the recorded
+outcome.
+A missing receipt does not authorize resubmission with a different base.
+
 ## Change an installed grant
 
-Use this procedure on systemd or launchd once the **current generation** contains
+This separate manual CLI covers owner maintenance outside the automatic ticket
+flow. Use it on systemd or launchd once the **current generation** contains
 the commands. The owner must drive it outside any runner ticket session, even if
 a ticket carries approval. Use the enrolled account and a private terminal.
 The CLI checks UID, terminal input/output and unattended/legacy runner environment

@@ -5,7 +5,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import retry
+from . import decisions, retry
 from .bundle import download, stage, validate_owner
 from .engine import Engine
 from .github import GitHub
@@ -14,6 +14,8 @@ from .models import ACTIVE, Enrollment, Receipt, UpdateError
 from .state import current, emit, installation_lock, save, schedule, transaction
 
 DAY = 86400
+# Checked in the sealed timer generation before automatic grants.
+POLICY_RECOVERY_PROTOCOL = 1
 
 
 def next_delay(failures: int) -> int:
@@ -35,6 +37,9 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             )
             return  # never clear a corrupt maintenance journal or reset the anti-replay floor
         if pending and pending.phase in ACTIVE:
+            if pending.pending_grant:
+                await decisions.recover(owner, pending)
+                return
             await engine.recover()  # recovery runs even when updates have been disabled
             return
         try:
@@ -50,6 +55,8 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             save(root / "retry-status.json", retry_status)
         if not owner.enabled or retry_status.blocked:
             retry.observe(owner, state, "waiting")
+            return
+        if await decisions.poll(engine):
             return
         now = int(time.time())
         # Clamp backward clock jumps, without creating a catch-up loop.

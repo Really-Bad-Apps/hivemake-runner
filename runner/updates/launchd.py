@@ -190,6 +190,27 @@ class LaunchdSupervisor(Supervisor):
         value = (await self.jobs()).get(self.owner.service, "-")
         return "0" if value == "-" else value
 
+    async def recovery_anchor(self) -> Path:
+        # A repaired launchd timer can point to a newer generation than the launcher.
+        label = "ai.hivemake.update." + self.owner.runner_id
+        target = self.domain + "/" + label
+        loaded = loaded_binding(await command(["/bin/launchctl", "print", target], 10), target)
+        release = generation_path(Path(self.owner.root), Path(loaded.working_directory).name)
+        path = Path(self.owner.launchd_plist).with_name(label + ".plist")
+        expected = definition(self.owner, release, "tick")
+        if (
+            loaded.path != str(path)
+            or loaded.working_directory != str(release)
+            or loaded.arguments != expected["ProgramArguments"]
+            or loaded.program != loaded.arguments[0]
+            or path.is_symlink()
+            or path.stat().st_uid != self.owner.uid
+            or path.stat().st_mode & 0o022
+            or plistlib.loads(path.read_bytes()) != expected
+        ):
+            raise UpdateError("policy_timer_changed")
+        return release
+
     async def binding(self) -> None:
         root = Path(self.owner.root)
         bootstrap = generation_path(
