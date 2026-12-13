@@ -278,6 +278,17 @@ Regenerate runtime pins with `uv pip compile requirements.in -c requirements.txt
 deliberately updating a dependency. The override pins the logging library's
 transitive Git dependency to an immutable commit.
 
+Run uv from the repository root so it reads the seven-day registry release
+cutoff in `uv.toml`. To upgrade one package, remove its pin from a temporary
+copy of `requirements.txt`, use that copy for `-c` and add
+`--upgrade-package NAME`. Review the resulting pins, then rerun the command
+above to restore the reproducible header and constraint annotations.
+
+The source lock combines exact registry versions and Git commits. The payload
+builder checks those pins against the target wheels and generates
+`requirements-runtime.txt` with a SHA-256 hash for each wheel. Offline updates
+require those hashes.
+
 Tests exercise real ACP subprocesses using a deterministic fake agent, including
 permissions, cancellation, process cleanup, recovery, registration and identity.
 They do not prove provider authentication or project MCP configuration. Verify

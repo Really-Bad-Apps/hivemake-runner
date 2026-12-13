@@ -1,0 +1,2 @@
+# Apply the rolling release-age gate to registry resolution and installation.
+exclude-newer = "7 days"
