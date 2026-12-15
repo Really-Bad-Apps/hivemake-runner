@@ -317,8 +317,10 @@ Routine checks, deferrals, retries and rollback need no per-host approvals. Owne
 scope stays separate; genuine expansions produce consolidated release-level reports.
 See [AUTO_UPDATES.md](docs/AUTO_UPDATES.md) for packaging, enrollment, controls, recovery,
 report collection and the explicit same-account trust/monitoring limitations.
-To [change a sealed grant](docs/AUTO_UPDATES.md#change-an-installed-grant), use
-`apply-grant` from a separate owner terminal with a private edited copy.
+For a binding restriction, approve the exact amendment once on the
+[HiveMake ticket](docs/AUTO_UPDATES.md#automatic-ticket-amendment-of-a-binding-restriction).
+Eligible stock Linux timers delegate activation and recovery without a manager reload.
+[Manual grant maintenance](docs/AUTO_UPDATES.md#change-an-installed-grant) is separate.
 Never edit the live enrollment or run this from a ticket session.
 Nothing is enrolled or restarted by installing this code.
 

@@ -19,7 +19,7 @@ import yaml
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from runner.updates import bundle, cli, enroll, github, grants, worker
+from runner.updates import bundle, cli, delegated, enroll, github, grants, worker
 from runner.updates.bundle import file_hash, stage
 from runner.updates.engine import Engine, Supervisor
 from runner.updates.manifest import sign, verify
@@ -356,6 +356,26 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
             assert changed["generation"]["policy_hashes"] != before["generation"]["policy_hashes"]
             assert not changed["maintenance"]
             before = changed
+            # Exercise the private journal over the real Unix socket, then verify
+            # a new vendor template and a compatible rollback retain the amendment.
+            pinned = delegated.initial(owner)
+            staged = replace(
+                pinned,
+                previous=pinned.restrictions,
+                attempted=str(uuid4()),
+                restrictions={"read": "Retain owner access limits and preserve secrets."},
+                release=manifest1.sha256,
+            )
+            staged.write(root)
+            loaded = await supervisor.status(staged.attempted)
+            assert loaded["maintenance"] and loaded["policy_drained"]
+            assert loaded["boot_id"] == changed["boot_id"]
+            assert loaded["effective_hashes"] != changed["generation"]["policy_hashes"]
+            marker = root / delegated.BOUND
+            marker.write_text(staged.authority)
+            marker.chmod(0o600)
+            replace(staged, previous=None).write(root)
+            assert not (await supervisor.status())["maintenance"]
         if source in {"github", "keyless"}:
             manifest2 = github_fixture(monkeypatch, manifest2, archive2, key)
         monkeypatch.setattr(worker, "download", local_download)
@@ -371,6 +391,9 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
             owner.profiles["read"].restrictions
             in (root / "releases" / manifest2.sha256 / "rendered/read.md").read_text()
         )
+        if source == "keyless":
+            assert after["effective_hashes"] != after["generation"]["policy_hashes"]
+            assert after["effective_hashes"] != loaded["effective_hashes"]
         assert original_profile.read_text() == "Original owner profile"
         # Same engine can perform explicit compatible rollback without rewinding SQLite.
         monkeypatch.setattr(cli, "Engine", local_engine)
@@ -378,5 +401,7 @@ async def test_signed_bundle_real_offline_venv_daemon_and_policy_switch(
         assert transaction(root).phase == "committed" and current(root) == manifest1.sha256
         assert Enrollment.load(root / "enrollment.json").pin == manifest1.sha256
         assert (await supervisor.status())["generation"]["authority"] == owner.authority_hash()
+        if source == "keyless":
+            assert (await supervisor.status())["effective_hashes"] == loaded["effective_hashes"]
     finally:
         await supervisor.service("stop")

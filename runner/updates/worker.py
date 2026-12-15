@@ -5,7 +5,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import decisions, retry
+from . import decisions, delegated, retry
 from .bundle import download, stage, validate_owner
 from .engine import Engine
 from .github import GitHub
@@ -36,6 +36,16 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
                 owner, Receipt(owner.runner_id, "feed", "needs_attention", "journal_unreadable", 0)
             )
             return  # never clear a corrupt maintenance journal or reset the anti-replay floor
+        policy = delegated.read(root)
+        if policy and policy.previous is not None:
+            if pending and pending.phase in ACTIVE:
+                raise UpdateError("overlapping_policy_journal")
+            try:
+                await decisions.restore_stock(engine, policy)
+            except Exception:
+                decisions.timer_status(engine, "delegated_restore_pending")
+                raise
+            return
         if pending and pending.phase in ACTIVE:
             if pending.pending_grant:
                 await decisions.recover(owner, pending)
@@ -57,6 +67,11 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             retry.observe(owner, state, "waiting")
             return
         if await decisions.poll(engine):
+            return
+        # A failed acknowledgement must not allow a runtime switch over a pending policy.
+        policy = delegated.read(root)
+        if policy and policy.previous is not None:
+            decisions.timer_status(engine, "delegated_restore_pending")
             return
         now = int(time.time())
         # Clamp backward clock jumps, without creating a catch-up loop.

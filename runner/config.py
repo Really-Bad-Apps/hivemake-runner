@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from .instructions import PROFILE_NAME
+from .instructions import PROFILE_NAME, PolicyText
 from .upgrade_state import UpgradePolicy
 
 
@@ -27,7 +27,7 @@ class Config:
     listen_port: int = 7184
     hivemake_url: str | None = None
     display_name: str | None = None
-    instruction_profiles: dict[str, Path] = field(default_factory=dict)
+    instruction_profiles: dict[str, Path | PolicyText] = field(default_factory=dict)
     discovery_interval: float = 60
     self_upgrade: UpgradePolicy | None = None
     auto_update: Path | None = None

@@ -5,8 +5,15 @@ import os
 from pathlib import Path
 from typing import Any
 
+from . import delegated
 from .models import ACTIVE, UpdateError, digest
 from .state import blocked, public_status, transaction
+
+
+def load_policy(manager: Any) -> None:
+    policy = delegated.read(manager.config.auto_update)
+    if policy:
+        delegated.load(manager, policy)
 
 
 def active(manager: Any) -> bool:
@@ -28,6 +35,8 @@ def snapshot(manager: Any) -> dict:
         "pid": os.getpid(),
         "idle": idle(manager),
         "generation": metadata,
+        "policy_drained": not getattr(manager, "sessions", {}),
+        "effective_hashes": getattr(manager, "policy_hashes", metadata.get("policy_hashes")),
         "agents": manager.discovery,
         "registered": manager.registered,
         "maintenance": active(manager),
@@ -40,7 +49,16 @@ async def reserve(manager: Any, data: dict) -> dict:
     if root is None or set(data) != {"transaction"}:
         raise UpdateError("not_enrolled")
     intent = transaction(root)
-    if intent is None or intent.id != data["transaction"] or intent.phase not in ACTIVE:
+    policy = delegated.read(root)
+    pending = policy is not None and policy.previous is not None
+    if pending:
+        if (
+            policy.attempted != data["transaction"]
+            or not policy.attempted
+            or (intent and intent.phase in ACTIVE)
+        ):
+            raise UpdateError("maintenance_transaction_mismatch")
+    elif intent is None or intent.id != data["transaction"] or intent.phase not in ACTIVE:
         raise UpdateError("maintenance_transaction_mismatch")
     # Durable reservation is visible synchronously in every admission path.
     # Recheck after awaiting closing idle sessions; no new sessions can enter.
@@ -48,6 +66,10 @@ async def reserve(manager: Any, data: dict) -> dict:
     if idle(manager):
         for session_id in list(manager.sessions):
             await manager.close_session(session_id)
+    if pending and idle(manager) and not manager.sessions:
+        if delegated.read(root) != policy:
+            raise UpdateError("delegated_policy_changed")
+        delegated.load(manager, policy)
     manager.inventory_changed.set()
     return snapshot(manager)
 

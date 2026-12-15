@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import aiohttp
 
+from . import delegated
 from .bundle import validate_owner
 from .integrity import generation_path, verify_generation
 from .launchd import LaunchdSupervisor
@@ -41,7 +42,7 @@ class Engine:
                 intent.reason,
                 0,
                 intent.previous,
-                metadata["policy_hashes"],
+                delegated.effective(self.owner, generation_path(self.root, selected), metadata),
             ),
         )
 
@@ -71,6 +72,9 @@ class Engine:
 
     async def verify(self, intent: Transaction, generation: str) -> None:
         metadata = json.loads((self.root / "releases" / generation / "generation.json").read_text())
+        effective = delegated.effective(
+            self.owner, generation_path(self.root, generation), metadata
+        )
         async with asyncio.timeout(STARTUP_SECONDS):
             while True:
                 try:
@@ -79,6 +83,7 @@ class Engine:
                     if (
                         status["boot_id"] != intent.before_boot
                         and status["generation"] == metadata
+                        and status.get("effective_hashes", metadata["policy_hashes"]) == effective
                         and status["maintenance"]
                         and status["idle"]
                         and status["agents"]["agents"] == intent.inventory
@@ -93,6 +98,11 @@ class Engine:
     async def apply(self, candidate: str) -> None:
         validate_owner(self.owner)
         metadata = verify_generation(generation_path(self.root, candidate), self.owner)
+        policy = delegated.read(self.root)
+        if policy:
+            if policy.previous is not None:
+                raise UpdateError("delegated_policy_pending")
+            delegated.effective(self.owner, generation_path(self.root, candidate), metadata)
         if metadata["state_format"] != 1:
             raise UpdateError("candidate_incompatible")
         existing = transaction(self.root)
@@ -153,6 +163,11 @@ class Engine:
             self.record(intent)
             self.receipt(intent)
             return
+        policy = delegated.read(self.root)
+        if policy:
+            if policy.previous is not None:
+                raise UpdateError("delegated_policy_pending")
+            delegated.require_protocol(generation_path(self.root, intent.previous))
         intent.phase = "restoring"
         self.record(intent)
         try:

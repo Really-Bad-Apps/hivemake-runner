@@ -6,16 +6,16 @@ import secrets
 from dataclasses import dataclass
 from pathlib import Path
 
-from .bundle import command, validate_owner
-from .integrity import generation_path, supports_recovery, verify_generation
-from .models import Enrollment, UpdateError
+from .bundle import command
+from .integrity import generation_path, sealed_worker, verify_generation
+from .models import Enrollment, UpdateError, digest
 from .state import current, schedule
 
-# Published Linux bootstrap archive identities from the legacy fleet inventory.
+# Archive SHA -> digest of shipped CLI, delegation, verification and journal code.
 LEGACY = {
-    "bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85",
-    "dd37134f84583becc048d895be95cc262bdf2caa06378f555beebd98918d6f74",
-    "ce838c3e0f40d6fd4b6cec8c0f00825519ad0dc3d7625024f094ad2d7314a13c",
+    "bf89836c60305d2f669002d1de62e6c91e7e527058c461ba0b57ca0b75f33d85": "4af56f9965fbaa090b456b1b6b9b95c29bdcc9e8fb9225fb8f5597822ed610ae",
+    "dd37134f84583becc048d895be95cc262bdf2caa06378f555beebd98918d6f74": "572e8367b41f1e7a97e2a09274598b83dedc8dd725138162ba8781aeca695165",
+    "ce838c3e0f40d6fd4b6cec8c0f00825519ad0dc3d7625024f094ad2d7314a13c": "29f4df2dfeba35e2183a1bff7ada8cf421661df92123b41b37f9c5001a570e8e",
 }
 
 
@@ -118,26 +118,6 @@ def publish(path: Path, content: str) -> None:
         os.close(fd)
 
 
-async def manager_dirty(service: str) -> bool:
-    """A reload is account-wide. Fail closed on ambiguous or unrelated pending state."""
-    raw = await command(
-        ["systemctl", "--user", "show", "--all", "-p", "Id,NeedDaemonReload", "*"], 15
-    )
-    dirty = set()
-    seen = set()
-    lines = [line for line in raw.splitlines() if line]
-    for offset in range(0, len(lines), 2):
-        fields = parse_properties("\n".join(lines[offset : offset + 2]), "Id,NeedDaemonReload")
-        if fields["Id"] in seen or fields["NeedDaemonReload"] not in ("yes", "no"):
-            raise UpdateError("policy_timer_manager_dirty")
-        seen.add(fields["Id"])
-        if fields["NeedDaemonReload"] == "yes":
-            dirty.add(fields["Id"])
-    if service not in seen or dirty - {service}:
-        raise UpdateError("policy_timer_manager_dirty")
-    return bool(dirty)
-
-
 @dataclass(frozen=True)
 class Timer:
     release: Path
@@ -165,6 +145,9 @@ class Timer:
             ):
                 raise UpdateError("policy_timer_unit_changed")
             check_file(path, expected[unit])
+        timer_overrides = directory / (name + ".timer.d")
+        if timer_overrides.is_symlink() or any(timer_overrides.glob("*.conf")):
+            raise UpdateError("policy_timer_override_changed")
         if (
             timer["ActiveState"] != "active"
             or timer["UnitFileState"] != "enabled"
@@ -183,9 +166,9 @@ class Timer:
         loaded.check_command(owner, worker, base)
         record = root / "timer-recovery.json"
         if record.exists() or record.is_symlink():
-            # An interrupted reload can leave the original command loaded.
-            expected_release = loaded.pending(owner) if release.name in LEGACY else release
-            check_file(record, retained(owner, expected_release))
+            if release.name in LEGACY:
+                raise UpdateError("policy_timer_override_missing")
+            check_file(record, retained(owner, release))
         elif release != base:
             # Crash between linking the override and recording it. Only the
             # current, verified generation can be adopted without a record.
@@ -194,12 +177,23 @@ class Timer:
             verify_generation(release, owner)
         return loaded
 
-    def pending(self, owner: Enrollment) -> Path:
-        root = Path(owner.root)
-        record = json.loads((root / "timer-recovery.json").read_text())
-        target = generation_path(root, record["release"])
-        check_file(self.dropin, override(owner, target))
-        return target
+    def stock(self) -> bool:
+        if self.dropin.exists() or self.dropin.is_symlink():
+            return False
+        modules = ("cli", "enroll", "integrity", "state", "models", "worker")
+        if (
+            self.release.name not in LEGACY
+            or not sealed_worker(self.release, legacy=True)
+            or digest(
+                b"".join(
+                    (self.release / "runner/updates" / (name + ".py")).read_bytes()
+                    for name in modules
+                )
+            )
+            != LEGACY[self.release.name]
+        ):
+            raise UpdateError("policy_delegate_unverified")
+        return True
 
     def check_command(self, owner: Enrollment, worker: dict[str, str], base: Path) -> None:
         expected = tick_command(owner, self.release)
@@ -224,12 +218,9 @@ class Timer:
         if any(path != self.dropin for path in self.dropin.parent.glob("*.conf")):
             raise UpdateError("policy_timer_override_changed")
         if self.release == base:
-            if base.name not in LEGACY and (self.dropin.exists() or self.dropin.is_symlink()):
-                raise UpdateError("policy_timer_override_changed")
-            if not worker["DropInPaths"] and (
-                worker["NeedDaemonReload"] == "no"
-                or (base.name in LEGACY and self.dropin.is_file())
-            ):
+            if self.dropin.exists() or self.dropin.is_symlink():
+                raise UpdateError("policy_timer_override_pending")
+            if not worker["DropInPaths"] and worker["NeedDaemonReload"] == "no":
                 return
         elif (
             base.name in LEGACY
@@ -239,54 +230,3 @@ class Timer:
             check_file(self.dropin, override(owner, self.release))
             return
         raise UpdateError("policy_timer_override_changed")
-
-    async def install(self, owner: Enrollment, target: Path, *, units_fd: int) -> None:
-        service = "hivemake-update-" + owner.runner_id + ".service"
-        dirty = await manager_dirty(service)
-        if await Timer.inspect(owner) != self:
-            raise UpdateError("policy_timer_identity_changed")
-        root = Path(owner.root)
-        active = target.name
-        path = self.dropin
-        if (Path(owner.root) / "timer-recovery.json").exists():
-            # A later runtime may have arrived during a reload outage. Keep the
-            # already published recovery target, never repoint a managed file.
-            target = self.pending(owner)
-            verify_generation(target, owner)
-            if target.name in schedule(Path(owner.root)).quarantined or not supports_recovery(
-                target
-            ):
-                raise UpdateError("policy_timer_recovery_missing")
-        content = override(owner, target)
-        if path.exists() or path.is_symlink():
-            check_file(path, content)  # Interrupted after publication. Retry only reload.
-        else:
-            if dirty:
-                raise UpdateError("policy_timer_manager_dirty")
-            if not os.path.samestat(os.fstat(units_fd), path.parent.parent.stat()):
-                raise UpdateError("policy_timer_directory_changed")
-            try:
-                os.mkdir(path.parent.name, mode=0o700, dir_fd=units_fd)
-            except FileExistsError:
-                pass
-            os.fsync(units_fd)
-            self.check_owner(owner, active)
-            publish(path, content)
-        check_file(path, content)
-        remember(owner, target)
-        await manager_dirty(service)
-        if await Timer.inspect(owner) != self or self.pending(owner) != target:
-            raise UpdateError("policy_timer_changed")
-        self.check_owner(owner, active)
-        if target.name in schedule(root).quarantined or not supports_recovery(target):
-            raise UpdateError("policy_timer_recovery_missing")
-        await command(["systemctl", "--user", "daemon-reload"], 30)
-        if (await Timer.inspect(owner)).release != target:
-            raise UpdateError("policy_timer_reload_pending")
-
-    @staticmethod
-    def check_owner(owner: Enrollment, active: str) -> None:
-        root = Path(owner.root)
-        if current(root) != active or Enrollment.load(root / "enrollment.json") != owner:
-            raise UpdateError("owner_changed")
-        validate_owner(owner)

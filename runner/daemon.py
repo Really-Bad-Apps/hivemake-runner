@@ -209,6 +209,7 @@ async def serve(config, config_path: Path | None = None):
         manager.generation = update_control.load_generation(config_path)
         if config.auto_update and manager.generation:
             manager.revision = manager.generation["revision"]
+            update_control.load_policy(manager)
         if config.self_upgrade:
             manager.revision = await upgrade_control.command([
                 "git", "-C", str(Path(__file__).resolve().parents[1]), "rev-parse", "HEAD",

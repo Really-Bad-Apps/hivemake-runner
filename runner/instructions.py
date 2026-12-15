@@ -81,6 +81,11 @@ class Instructions:
         }
 
 
+@dataclass(frozen=True)
+class PolicyText:
+    text: str
+
+
 def load_instructions(name, profiles):
     if name is None:
         return None
@@ -88,8 +93,11 @@ def load_instructions(name, profiles):
     if path is None:
         raise InstructionError("instruction_profile_not_found")
     try:
-        with path.open("rb") as source:
-            content = source.read(MAX_INSTRUCTION_BYTES + 1)
+        if isinstance(path, PolicyText):
+            content = path.text.encode()
+        else:
+            with path.open("rb") as source:
+                content = source.read(MAX_INSTRUCTION_BYTES + 1)
         if len(content) > MAX_INSTRUCTION_BYTES:
             raise InstructionError("instruction_profile_too_large")
         text = content.decode("utf-8")

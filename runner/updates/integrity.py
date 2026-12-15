@@ -59,6 +59,10 @@ def verify_generation(root: Path, owner: Enrollment) -> dict:
 
 
 def supports_recovery(release: Path) -> bool:
+    return sealed_worker(release, legacy=False)
+
+
+def sealed_worker(release: Path, *, legacy: bool) -> bool:
     """Verify the retained timer code independently of the current grant authority."""
     metadata = json.loads((release / "generation.json").read_text())
     content = (release / "generation-seal.json").read_bytes()
@@ -89,6 +93,8 @@ def supports_recovery(release: Path) -> bool:
         "integrity",
         "supervisor",
     }
+    if legacy:
+        modules -= {"grants", "decisions", "supervisor"}
     names = {f"runner/updates/{module}.py" for module in modules}
     # Validate the inventory in both directions, including package initializers
     # and helpers imported outside runner.updates during journal recovery.
@@ -104,7 +110,8 @@ def supports_recovery(release: Path) -> bool:
         if entries.get(name) != f"{path.stat().st_mode & 0o777}:{digest(code)}":
             return False
         if (
-            name == "runner/updates/worker.py"
+            not legacy
+            and name == "runner/updates/worker.py"
             and b"POLICY_RECOVERY_PROTOCOL = 1" not in code.splitlines()
         ):
             return False

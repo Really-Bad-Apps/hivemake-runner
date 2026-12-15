@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from ..config import Config
 from ..upgrade_state import atomic_write
+from . import delegated
 from .bundle import validate_owner
 from .engine import Engine
 from .integrity import generation_path, supports_recovery, tree_entries, verify_generation
@@ -98,6 +99,8 @@ class GrantChange:
     @classmethod
     def prepare(cls, owner: Enrollment, edited: Enrollment) -> "GrantChange":
         root = Path(owner.root)
+        if delegated.read(root):
+            raise UpdateError("delegated_policy_installed")
         previous = transaction(root)
         if previous and previous.phase in ACTIVE:
             raise UpdateError("update_in_progress")

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterator
 
 from ..upgrade_state import atomic_write
+from . import delegated
 from .models import ACTIVE, HEX, Enrollment, Receipt, Schedule, Transaction, UpdateError
 
 
@@ -47,10 +48,13 @@ def directory_lock(path: Path, *, shared: bool = False) -> Iterator[int]:
 def blocked(root: Path) -> bool:
     try:
         if sys.platform == "linux" and root.exists():
-            # A migrating timer holds this directory exclusively across its final
-            # idle check and reload. The daemon checks it on every admission.
+            # The delegated worker holds this lock across its final idle check
+            # and publication of the pending journal. The daemon checks it on every admission.
             with directory_lock(root, shared=True):
                 pass
+        policy = delegated.read(root)
+        if policy and policy.previous is not None:
+            return True
         intent = transaction(root)
         return intent is not None and intent.phase in ACTIVE
     except (OSError, ValueError, TypeError):

@@ -22,7 +22,6 @@ from runner.updates.models import Enrollment, Manifest, Transaction, UpdateError
 from runner.updates.state import (
     blocked,
     current,
-    directory_lock,
     save,
     schedule,
     switch,
@@ -41,7 +40,6 @@ class Manager:
     loaded: Path
     directory: Path
     reloads: int = 0
-    failure: str = ""
     drift: str = ""
 
     @property
@@ -55,23 +53,13 @@ class Manager:
     async def run(self, argv: list[str], timeout: int) -> str:
         assert argv[:2] == ["systemctl", "--user"]
         if argv[2:] == ["daemon-reload"]:
-            assert blocked(self.host.root)
             self.reloads += 1
-            assert self.dropin.read_text() == systemd.override(self.host.owner, self.host.release)
-            if self.failure == "killed":
-                raise Interrupted
-            if self.failure == "timeout":
-                raise TimeoutError
-            if self.failure != "stale":
-                self.loaded = self.host.release
-            if self.failure == "after":
-                raise Interrupted
-            return ""
+            raise AssertionError("no user manager reload allowed")
         assert argv[2] == "show"
         unit = argv[-1]
         if unit == "*":
             dirty = "yes" if self.drift == "dirty" else "no"
-            return f"Id={self.service}\nNeedDaemonReload=no\n\nId=sibling.service\nNeedDaemonReload={dirty}"
+            return f"Id={self.service}\nNeedDaemonReload=no\n\nId=dbus.service\nNeedDaemonReload={dirty}\n\nId=dbus.socket\nNeedDaemonReload={dirty}"
         assert unit in {self.service, self.service.replace(".service", ".timer")}
         common = f"Id={unit}\nFragmentPath={self.directory / unit}\nLoadState=loaded\n"
         if unit.endswith(".timer"):
@@ -98,7 +86,7 @@ class Manager:
 
 
 @pytest.fixture
-def manager(
+def bare_manager(
     host: Installation,
     manifest: Manifest,
     monkeypatch: pytest.MonkeyPatch,
@@ -151,10 +139,18 @@ def manager(
     return manager
 
 
-@pytest.mark.parametrize("manager", sorted(systemd.LEGACY), indirect=True)
-async def test_upgrade_from_delegated_worker(
-    manager: Manager, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def manager(bare_manager: Manager) -> Manager:
+    """Simulate an already migrated Stable 8 service."""
+    manager = bare_manager
+    manager.dropin.parent.mkdir(mode=0o700)
+    systemd.publish(manager.dropin, systemd.override(manager.host.owner, manager.host.release))
+    manager.loaded = manager.host.release
+    return manager
+
+
+@pytest.mark.parametrize("bare_manager", sorted(systemd.LEGACY), indirect=True)
+async def test_already_loaded_override(manager: Manager, monkeypatch: pytest.MonkeyPatch) -> None:
     app = manager.host
     protected = [
         app.live,
@@ -163,19 +159,10 @@ async def test_upgrade_from_delegated_worker(
         app.root / "current.json",
         *manager.directory.iterdir(),
     ]
+    protected = [path for path in protected if path.is_file()]
     original = [path.read_bytes() for path in protected]
-    with monkeypatch.context() as patch:
-        jump = Mock(side_effect=Interrupted)
-        patch.setattr(os, "execv", jump)
-        patch.setattr(os, "chdir", Mock())
-        with pytest.raises(Interrupted):
-            enroll.delegate_worker(app.live)
-        assert jump.call_args.args[0] == str(app.release / ".venv/bin/python")
     await worker.tick(app.live)
-    decisions.fetch.assert_not_awaited()
-    assert manager.loaded == app.release and manager.reloads == 1
     evidence = app.root / "policy-timer-status.json"
-    assert json.loads(evidence.read_text())["reason"] == "awaiting_next_tick"
     assert not app.service.actions
     assert [path.read_bytes() for path in protected] == original
     decision = await issue(app)
@@ -185,25 +172,35 @@ async def test_upgrade_from_delegated_worker(
     assert Enrollment.load(app.live).profiles["ticket-admin"].restrictions == AFTER + "\n" + OTHER
     await worker.tick(app.live)
     assert decisions.fetch.await_args.args[2]["activation"]
-    assert manager.reloads == 1
+    assert manager.reloads == 0
 
 
-@pytest.mark.parametrize("failure", ["killed", "timeout", "stale", "after"])
-async def test_retry(manager: Manager, failure: str) -> None:
-    manager.failure = failure
-    if failure in {"killed", "after"}:
-        with pytest.raises(Interrupted):
-            await worker.tick(manager.host.live)
-    else:
-        await worker.tick(manager.host.live)
-    decisions.fetch.assert_not_awaited()
+@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("dirty", [True, False])
+async def test_pending_override_never_reloads(
+    manager: Manager, recorded: bool, dirty: bool
+) -> None:
+    app = manager.host
+    manager.loaded = (
+        app.release.parent / json.loads((app.root / "bootstrap.json").read_text())["release"]
+    )
+    if recorded:
+        systemd.remember(app.owner, app.release)
+    manager.drift = "dirty" if dirty else ""
     inode = manager.dropin.stat().st_ino
-    manager.failure = ""
-    await worker.tick(manager.host.live)
-    await worker.tick(manager.host.live)
-    assert manager.dropin.stat().st_ino == inode
-    assert manager.reloads == (1 if failure == "after" else 2)
-    assert decisions.fetch.await_count >= 1
+    await worker.tick(app.live)
+    await worker.tick(app.live)
+    assert manager.dropin.stat().st_ino == inode and not manager.reloads
+    assert (
+        json.loads((app.root / "policy-timer-status.json").read_text())["reason"]
+        == "policy_timer_override_pending"
+    )
+    decisions.fetch.assert_not_awaited()
+    # An independent manager refresh may eventually load the exact pending override.
+    manager.loaded = app.release
+    await worker.tick(app.live)
+    decisions.fetch.assert_awaited_once()
+    assert not manager.reloads
 
 
 @pytest.mark.parametrize(
@@ -231,8 +228,9 @@ async def test_retry(manager: Manager, failure: str) -> None:
     ],
 )
 async def test_no_mutation_on_drift(
-    manager: Manager, drift: str, monkeypatch: pytest.MonkeyPatch
+    bare_manager: Manager, drift: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    manager = bare_manager
     app = manager.host
     manager.drift = drift
     if drift == "override":
@@ -297,11 +295,12 @@ async def test_recovery_after_migration(manager: Manager, monkeypatch: pytest.Mo
         enroll.delegate_worker(app.live)
         await worker.tick(app.live)
     app.unchanged()
-    assert manager.reloads == 1 and current(app.root) == manager.loaded.name
+    assert manager.reloads == 0 and current(app.root) == manager.loaded.name
 
 
 async def test_disk_drift_after_migration(manager: Manager) -> None:
     await worker.tick(manager.host.live)
+    decisions.fetch.reset_mock()
     manager.dropin.write_text("# edited")
     await worker.tick(manager.host.live)
     decisions.fetch.assert_not_awaited()
@@ -309,12 +308,16 @@ async def test_disk_drift_after_migration(manager: Manager) -> None:
 
 
 async def test_removing_managed_override_does_not_reinstall(manager: Manager) -> None:
-    previous = manager.loaded
+    previous = (
+        manager.host.release.parent
+        / json.loads((manager.host.root / "bootstrap.json").read_text())["release"]
+    )
     await worker.tick(manager.host.live)
+    decisions.fetch.reset_mock()
     manager.dropin.unlink()
     manager.loaded = previous
     await worker.tick(manager.host.live)
-    assert manager.reloads == 1 and not manager.dropin.exists()
+    assert manager.reloads == 0 and not manager.dropin.exists()
     decisions.fetch.assert_not_awaited()
 
 
@@ -333,7 +336,7 @@ async def test_later_release_and_rollback_keep_recovery_generation(manager: Mana
     assert decisions.fetch.await_args.args[2]["release"] == later.name
     await runtime.apply(app.release.name)
     assert current(app.root) == app.release.name
-    assert manager.reloads == 1 and manager.dropin.read_bytes() == retained
+    assert manager.reloads == 0 and manager.dropin.read_bytes() == retained
     assert (await app.service.recovery_anchor()) == app.release
 
 
@@ -343,10 +346,10 @@ async def test_interrupted_ordinary_switch_precedes_migration(manager: Manager) 
     save(app.root / "transaction.json", intent)
     await worker.tick(app.live)
     assert transaction(app.root).phase == "deferred"
-    assert not manager.dropin.exists()
+    assert not manager.reloads
     decisions.fetch.assert_not_awaited()
     await worker.tick(app.live)
-    assert manager.reloads == 1
+    assert manager.reloads == 0
 
 
 async def test_missing_retained_metadata_is_not_pruned(
@@ -363,25 +366,9 @@ async def test_missing_retained_metadata_is_not_pruned(
     assert (app.release / "runner/updates/worker.py").is_file()
 
 
-async def test_old_runtime_first_switches_without_touching_timer(manager: Manager) -> None:
-    app = manager.host
-    old = manager.loaded
-    metadata = json.loads((app.release / "generation.json").read_text())
-    metadata.update(release=old.name, seal_sha256=seal(old))
-    (old / "generation.json").write_text(json.dumps(metadata))
-    switch(app.root, old.name)
-    await engine.Engine(app.owner, app.service).apply(app.release.name)
-    assert transaction(app.root).phase == "committed"
-    assert manager.loaded == old and not manager.reloads
-    journal = (app.root / "transaction.json").read_bytes()
-    await worker.tick(app.live)
-    assert manager.loaded == app.release and manager.reloads == 1
-    assert (app.root / "transaction.json").read_bytes() == journal
-    assert app.service.actions == ["stop", "start"]
-
-
 async def test_recovery_interpreter_drift_blocks_sync(manager: Manager) -> None:
     await worker.tick(manager.host.live)
+    decisions.fetch.reset_mock()
     (manager.host.release / ".venv/bin/python").unlink()
     await worker.tick(manager.host.live)
     decisions.fetch.assert_not_awaited()
@@ -391,25 +378,12 @@ async def test_recovery_interpreter_drift_blocks_sync(manager: Manager) -> None:
     )
 
 
-async def test_quarantined_pending_dropin_never_reloads(manager: Manager) -> None:
-    manager.failure = "timeout"
-    app = manager.host
-    await worker.tick(app.live)
-    assert manager.reloads == 1
-    state = schedule(app.root)
-    state.quarantined.append(app.release.name)
-    save(app.root / "schedule.json", state)
-    manager.failure = ""
-    await worker.tick(app.live)
-    assert manager.reloads == 1
-    decisions.fetch.assert_not_awaited()
-
-
 @pytest.mark.parametrize("drift", ["pid", "quarantine", "interpreter_parent", "added_source"])
 async def test_revalidate_loaded_recovery(manager: Manager, drift: str) -> None:
     app = manager.host
     await worker.tick(app.live)
-    assert manager.reloads == 1
+    assert manager.reloads == 0
+    decisions.fetch.reset_mock()
     if drift == "pid":
         manager.drift = "pid"
     elif drift == "quarantine":
@@ -425,50 +399,6 @@ async def test_revalidate_loaded_recovery(manager: Manager, drift: str) -> None:
     await worker.tick(app.live)
     decisions.fetch.assert_not_awaited()
     assert not blocked(app.root) and not app.service.actions
-
-
-async def test_busy_user_manager_defers_without_changing_units(manager: Manager) -> None:
-    with directory_lock(manager.directory):
-        await worker.tick(manager.host.live)
-    assert not blocked(manager.host.root)
-    assert not manager.dropin.exists()
-    await worker.tick(manager.host.live)
-    assert manager.reloads == 1
-
-
-@pytest.mark.parametrize("change", ["owner_pin", "dirty", "ambiguous"])
-async def test_late_changes_prevent_reload(
-    manager: Manager, change: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    app = manager.host
-
-    async def during_scan(argv: list[str], timeout: int) -> str:
-        if argv[-1] == "*" and manager.dropin.exists():
-            if change == "owner_pin":
-                save(app.live, replace(app.owner, pin=app.release.name))
-            elif change == "dirty":
-                manager.drift = "dirty"
-            else:
-                return f"Id={manager.service}\nNeedDaemonReload=yes\nNeedDaemonReload=no"
-        return await manager.run(argv, timeout)
-
-    monkeypatch.setattr(systemd, "command", during_scan)
-    await worker.tick(app.live)
-    assert manager.dropin.exists() and not manager.reloads
-    assert not blocked(app.root) and transaction(app.root) is None
-    decisions.fetch.assert_not_awaited()
-
-
-async def test_interrupted_after_link(manager: Manager, monkeypatch: pytest.MonkeyPatch) -> None:
-    app = manager.host
-    with monkeypatch.context() as patch:
-        patch.setattr(systemd, "remember", Mock(side_effect=Interrupted))
-        with pytest.raises(Interrupted):
-            await worker.tick(app.live)
-    assert not blocked(app.root) and not manager.reloads
-    inode = manager.dropin.stat().st_ino
-    await worker.tick(app.live)
-    assert manager.reloads == 1 and manager.dropin.stat().st_ino == inode
 
 
 def test_existing_owner_file_cannot_be_replaced(tmp_path: Path) -> None:
