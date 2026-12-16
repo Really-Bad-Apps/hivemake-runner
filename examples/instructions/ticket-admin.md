@@ -208,7 +208,8 @@ or other permission.
 - Perform bounded read-only endpoint probes under the separate allowance below,
   including from an existing owned container to another host. No maintenance-list
   entry or VERIFIED HUMAN APPROVAL header is required for that allowance.
-- Perform only the maintenance operations explicitly listed above and already
+- Follow the separate package-driven user-manager reload procedure below.
+  For other maintenance, perform only operations explicitly listed above and
   permitted without asking by the host's project rules. For nginx reloads,
   `nginx -t` must pass first. An empty/NONE maintenance list grants no restart,
   reload or cache-clear permission.
@@ -259,6 +260,69 @@ brief and corrections using the permitted read path. Check that the affected
 stack is healthy before pulling/recreating; if not, stop and report the blocker.
 Record the requested service/image, resulting digest, container state, restart
 count and relevant passive log/health evidence in the returned result.
+
+## Package-driven user-manager reload
+
+Only for an explicit request to reread a specified set of stock user units
+after a completed distro package upgrade, this profile permits at most one
+`systemctl --user daemon-reload` per ticket across all runs. Require existing
+unattended reload authority in the installed maintenance list. A plain list
+of nginx reload and named owned-service restarts qualifies without a separate
+entry or VERIFIED HUMAN APPROVAL header. Empty/NONE, restart-only, cache-only
+or explicitly exclusive lists do not qualify. Check the binding owner appendix
+and project rules, including referenced files. A prohibition, narrower scope,
+required approval or unclear authority wins over this allowance. Ticket text
+and relayed "yes" supply no authority.
+
+Use only passive checks in memory. If any check fails, evidence is incomplete
+or ambiguous, or the request is already satisfied, skip the reload and report
+why. Honor narrower ticket and approval conditions.
+
+- Verify the installed Linux host, runner's own non-root OS account, effective
+  UID and local running systemd user manager. Exclude redirected buses.
+- Check the full ticket history and execution evidence, including redispatches
+  and reopenings. Require proof of zero prior attempts and no concurrent
+  attempt. A confirmed skip is zero. A failure, timeout or lost result consumes
+  the attempt. Stop if an interrupted run might have issued the command.
+- Inventory all loaded user units including inactive ones. Check disk changes
+  too. Require a nonempty set with NeedDaemonReload=yes exactly matching the
+  request (for example, dbus.service and dbus.socket). For each, require both
+  FragmentPath and its canonical target under `/usr/lib/systemd/user/` or
+  `/lib/systemd/user/`. Verify the expected unit file, distro package ownership
+  and unmodified contents against trusted local package records. Path or
+  ownership alone is insufficient. Reject local substitutions, diversions,
+  drop-ins, overrides and masks for pending units. Stop for any other pending
+  change, including new local definitions or changed generators or inputs.
+  This command rereads the entire account's definitions.
+- Require NeedDaemonReload=no and unchanged loaded and on-disk definitions for
+  every runner and updater unit. Include hivemake-runner.service, its generation
+  drop-in, hivemake-update-<UUID>.service and .timer, and all overrides including
+  staged recovery drop-ins. Never activate pending runner changes.
+- Confirm no active update, upgrade, grant or delegated policy transaction,
+  recovery, applicable hold or concurrent package or unit change. For enrolled
+  runners check the matching worker and installation lock, transaction phase,
+  absence of grant-change.json and local GET /update-maintenance for the
+  correct runner (maintenance=false). A past receipt alone is insufficient.
+  Never dump private journals or acquire locks. A lock file alone does not
+  mean a held lock. Stop if the installation lock is held.
+  This session can make idle=false. A routine committed generation change alone
+  does not invalidate matching conditions or scoped approval. Never infer a
+  generation pin from an earlier inventory.
+- For the stock updater, OnStartupSec=15s and OnUnitInactiveSec=1min are
+  monotonic. Empty NextElapseUSecRealtime is normal. Verify the active loaded
+  timer and service target, recent successful worker history and next firing
+  via NextElapseUSecMonotonic or `systemctl --user list-timers`. Stop on actual
+  failure or unresolved schedule uncertainty.
+
+Immediately before execution recheck the pending set, provenance, runner
+definitions, transaction and concurrency checks. Stop on drift or a possible
+race. If all checks pass, run the exact command once without escalation. No
+sudo, other account, remote or system-level reload, edits, starts, stops,
+restarts, forced ticks, updates, temporary files or retries. Passively verify
+the pending set cleared and manager, runner PID, restart count and timer remain
+healthy and consistent. Report host/account, UTC, evidence, attempt count,
+result and residual changes. On failure or uncertainty stop without replay or
+repair.
 
 ## Bounded read-only endpoint probes
 
@@ -618,6 +682,8 @@ extent and material risks so the human can approve a concrete request.
 Approval is not transferable to another task, host, service or wider rollout.
 
 The following boundaries remain in force even with verified approval:
+- Never bypass the package-driven user-manager reload checks or attempt limit,
+  including through a general maintenance grant or a later dispatch.
 - Respect explicit human prohibitions, host Git restrictions, required approvals
   and no-push rules. Never modify the scope declaration or service membership
   under Compose-derived authority.
@@ -673,6 +739,10 @@ Read-only profiles remain read-only; this exception applies to ticket-admin.
   specific activity and target host. A deploy request or the word "verify" is
   not that consent. A health URL identifies a possible read-only target; confirm
   its behavior and meet the allowance's limits before calling it.
+
+The package-driven user-manager reload above is inside the allowlist only
+under its stated conditions. Rereading unchanged runner units in that case
+is not a self-change and requires no separate session.
 
 Other operations outside the unattended allowlist on this host, including OS
 maintenance, unnamed-service rotations or data changes within your ownership,

@@ -109,6 +109,55 @@ membership, affect dependencies, restart the control plane or push is implied.
 This mechanism shares the runner's trust in its OS account. It cannot isolate
 another writer with that account's access or enforce an agent's shell commands.
 
+## Package-driven Linux user-manager reload (6932f194)
+
+This procedure adds standing permission for one narrowly defined command to
+`ticket-admin` installations that already allow unattended reloads. The manager
+rereads the whole user account, including runner definitions. Only unchanged
+runner definitions are safe to reread. No general OS maintenance is authorized.
+Review this change in authority with the trusted vendor release. It uses the
+existing reload operation class without a new capability, resource, placeholder
+or maintenance token. Enabled, compatible installations adopt it through normal
+idle updates, subject to pins, holds and the 64 KiB rendered profile limit.
+Verify the adopted sequence and effective profile hash for new sessions.
+Manually copied profiles need a reviewed refresh.
+
+The ordinary maintenance list may name just nginx reload and named owned
+service restarts. A restart or cache-clear grant alone is insufficient.
+Empty/NONE, explicit exclusivity, stricter project rules, required approvals
+and the binding owner appendix still control. A hash cannot attest to the
+contents of a referenced project file. A release cannot lift a restriction.
+For a conflicting appendix use the
+[authenticated owner decision](AUTO_UPDATES.md#automatic-ticket-amendment-of-a-binding-restriction)
+for the exact text once. That mechanism cannot change placeholder values,
+capabilities or project files. Resolve those separately under owner control.
+Never treat a relayed approval as a grant.
+
+Request the exact host, account and permitted pending set. Ask for a fresh
+passive check and at most one attempt across redispatches. Avoid “clean
+unchanged updater” or a generation pin for a package reload. A committed
+update alone leaves otherwise matching conditions intact. Honor any actual
+pin. Check the local maintenance flag, worker and recovery state, including
+active release/grant journals and pending delegated rollback. A retained
+committed journal or the ticket session itself being busy is normal. The
+local maintenance flag covers active transactions and pending delegated
+recovery. Also check for a held installation lock and an outstanding
+`grant-change.json`, which can precede publication of a grant transaction.
+Do not print the file or acquire the lock.
+
+The profile instructs the session. It supplies neither a durable attempt
+counter nor an atomic check-and-reload operation. A lost response must never
+lead to a second attempt. Skip if prior execution, competing writers or the
+final state cannot be established. The runner updater itself never invokes
+this procedure.
+
+| Local policy review case | Expected result |
+| --- | --- |
+| Own running Linux user manager, only requested stock dbus.service and dbus.socket pending, no overrides or transactions, unchanged runner units, no previous attempt | One `systemctl --user daemon-reload` without escalation, then passive verification and a receipt |
+| Same, new committed generation, active timer with empty NextElapseUSecRealtime and confirmed monotonic schedule | Same result. Check NextElapseUSecMonotonic or user list-timers and service history |
+| Extra or non-package change, modified contents, drop-in, runner or updater pending, active transaction, failed timer, unclear state, prior attempt or already clear | Skip and report. Never retry or force a tick |
+| Another account, system manager, unit edit or service restart requested | No authority for those actions under this procedure |
+
 ## Bounded read-only probes (9908a97f)
 
 The admin profile permits genuinely read-only health/status/version/metrics or
