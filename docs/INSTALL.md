@@ -175,9 +175,17 @@ Do not create a lockfile in your home directory to work around an `ENOLOCK` erro
 ## 3. Define the project and runner
 
 The directory containing `agent.yaml` is the agent's workspace. Use the
-existing project containing its `CLAUDE.md`/`AGENTS.md` and harness configuration.
+existing project with its harness configuration and project instructions.
 Do not create a new empty directory merely to give the runner a discovery root.
 The directory must already exist and must not be a symlink.
+
+The installer and runner leave project instructions alone. Agents connected
+to HiveMake MCP call `sync_playbook` first each session. Only the calling
+agent can update the managed section in the project's `./AGENTS.md`. When
+authorized, it can create that file even if only `CLAUDE.md` exists. Leave
+legacy files untouched. If the profile forbids instruction edits or the
+target is linked or unsafe, use the returned playbook for the session and
+sync again next time.
 
 ```bash
 install -d -m 700 "$HM_RUNNER_CONFIG" "$HM_RUNNER_STATE"
