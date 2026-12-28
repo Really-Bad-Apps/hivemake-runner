@@ -1,0 +1,168 @@
+"""Validate an authenticated, owner-imported snapshot before opening an ACP session."""
+
+import hashlib
+import json
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from uuid import UUID
+
+from .discovery import Agent
+from .dispatch_auth import Lease
+from .instructions import Instructions
+
+LIMIT = 65536
+
+
+@dataclass(frozen=True)
+class Admission:
+    marker: str
+    prompt: str = field(repr=False)
+    instructions: Instructions = field(repr=False)
+    receipt: dict
+
+
+def _digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _document(doc: dict) -> None:
+    text = doc["text"]
+    if (
+        type(doc["version"]) is not int
+        or not 0 < doc["version"] < 2**63
+        or not isinstance(text, str)
+        or not text.strip()
+        or len(text.encode()) > LIMIT
+        or any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} and c not in "\n\t" for c in text)
+        or doc["sha256"] != _digest(text.encode())
+    ):
+        raise ValueError("invalid_document")
+
+
+def _root(value: str) -> bool:
+    if not isinstance(value, str) or not value.isprintable() or len(value) > 4096:
+        return False
+    path = Path(value)
+    return (
+        path.anchor == "/"
+        and len(path.parts) > 1
+        and ".." not in path.parts
+        and str(path) == value
+        and path.resolve(strict=True) == path
+        and path.is_dir()
+    )
+
+
+def matches(agent: Agent, target: dict) -> bool:
+    return (
+        agent.harness == target["harness"]
+        and agent.instruction_profile != "ticket-admin"
+        and _digest(agent.workspace.encode()) == target["workspace_sha256"]
+    )
+
+
+def _instructions(agent: Agent, data: dict) -> Instructions:
+    policy, rules, folders = data["policy"], data["instructions"], data["allowed_folders"]
+    if (
+        set(policy) != {"id", "name", "version", "sha256", "text"}
+        or set(rules) != {"version", "sha256", "text"}
+        or policy["name"] not in ("ticket-read-only", "ticket-workspace-agent")
+        or str(UUID(policy["id"])) != policy["id"]
+    ):
+        raise ValueError("invalid_policy")
+    _document(policy)
+    _document(rules)
+    if (
+        not _root(agent.workspace)
+        or not isinstance(folders, list)
+        or len(folders) > 100
+        or not all(_root(path) for path in folders)
+        or len(set(folders)) != len(folders)
+    ):
+        raise ValueError("invalid_folders")
+    text = (
+        rules["text"]
+        + "\n\n"
+        + policy["text"]
+        + "\n\nScope is the current project plus only these extra folders (JSON): "
+        + json.dumps(folders, ensure_ascii=False)
+        + ". Folders grant no additional operations. Credentials, keys and protected files remain off limits."
+    )
+    return Instructions(policy["name"], text, policy["sha256"], central=True)
+
+
+def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -> Admission:
+    data = json.loads(raw.decode())
+    if (
+        len(raw) >= 256 * 1024
+        or set(data)
+        != {
+            "target",
+            "agent_id",
+            "ticket_id",
+            "prompt",
+            "policy",
+            "instructions",
+            "allowed_folders",
+        }
+        or json.dumps(
+            data, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+        != raw
+    ):
+        raise ValueError("invalid_request")
+    marker = data["target"]["marker"]
+    target = lease.targets[marker]
+    if (
+        time.time() >= lease.expires
+        or str(UUID(execution)) != execution
+        or data["target"]
+        != {
+            "execution_id": execution,
+            "runner_id": lease.runner,
+            "owner_id": lease.owner,
+            "hive_id": target["hive_id"],
+            "marker": marker,
+            "machine": lease.machine,
+        }
+        or data["agent_id"] != target["agent_id"]
+        or not matches(agents[marker], target)
+    ):
+        raise ValueError("target_mismatch")
+    prompt = data["prompt"]
+    prefix, separator, body = prompt.partition("\nTICKET DATA:\n")
+    ticket = json.loads(body)
+    if (
+        not prefix
+        or not separator
+        or len(prompt) > 65536
+        or ticket["id"] != data["ticket_id"]
+        or str(UUID(ticket["id"])) != ticket["id"]
+        or ticket["assigned_agent_id"] != target["agent_id"]
+        or ticket["hive_id"] != target["hive_id"]
+        or ticket["runner_binding"]
+        != {"runner_id": lease.runner, "owner_id": lease.owner, "runner_agent_id": marker}
+    ):
+        raise ValueError("ticket_mismatch")
+    instructions = _instructions(agents[marker], data)
+    policy, rules = data["policy"], data["instructions"]
+    receipt = {
+        "execution_id": execution,
+        "request_sha256": _digest(raw),
+        "policy_id": policy["id"],
+        "policy_version": policy["version"],
+        "policy_sha256": policy["sha256"],
+        "instructions_version": rules["version"],
+        "instructions_sha256": rules["sha256"],
+        "effective_policy_sha256": policy["sha256"],
+    }
+    return Admission(marker, prompt, instructions, receipt)
+
+
+def admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -> Admission:
+    try:
+        return _admit(raw, execution, lease, agents)
+    except (ValueError, TypeError, AttributeError, KeyError, OSError, RuntimeError):
+        raise ValueError("invalid_central_request") from None

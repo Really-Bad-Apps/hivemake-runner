@@ -31,6 +31,7 @@ class Config:
     discovery_interval: float = 60
     self_upgrade: UpgradePolicy | None = None
     auto_update: Path | None = None
+    authenticated_dispatch: bool = False
 
     @classmethod
     def load(cls, path: Path) -> "Config":
@@ -55,6 +56,7 @@ class Config:
             "instruction_profiles",
             "self_upgrade",
             "auto_update",
+            "authenticated_dispatch",
         }
         if set(data) - allowed:
             raise ValueError("Unknown runner configuration fields")
@@ -163,6 +165,10 @@ class Config:
             if port < 1024:
                 raise ValueError("Registration requires listen_port >= 1024")
             url = url.rstrip("/")
+        signed = data.get("authenticated_dispatch", False)
+        if type(signed) is not bool or (signed and not (url and url.startswith("https://"))):
+            raise ValueError("authenticated_dispatch requires HTTPS registration")
+        options["authenticated_dispatch"] = signed
         options.update(listen_host=host, listen_port=port, hivemake_url=url, display_name=name)
         return cls(
             tuple(absolute(r) for r in roots),

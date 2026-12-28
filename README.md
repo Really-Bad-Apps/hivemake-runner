@@ -248,12 +248,27 @@ WAL and FULL synchronous writes. Failed result writes remain in memory with
 Pending in-memory results are not durable across crashes. No transcript retention
 policy is implemented; keep state files private.
 
-## Prototype trust boundary
+## Listener trust boundary
 
-**HiveMake → daemon has no application authentication for this testing phase.**
+**Legacy network listeners have no application authentication by default.**
 Bind the daemon only to its Tailscale address and restrict tailnet access. Anyone
 who can reach its listener can execute agents as the service account. The owner
-key authenticates registration with HiveMake; it does not protect this listener.
+key authenticates registration with HiveMake. It cannot sign dispatches.
+
+The opt-in `authenticated_dispatch: true` requires HTTPS registration and a
+separately confirmed import on the server. Keep private network restrictions.
+The daemon holds a renewable 90-second signing lease in memory. The private
+TCP listener authenticates requests and replies, accepts timestamps within
+30 seconds and persists used nonces across restart. A rejected renewal or
+expired lease blocks new network work. Removing the flag alone cannot reopen
+a converted state directory. Revocation blocks server use immediately and
+an offline daemon's existing lease expires within 90 seconds.
+
+Keep the local owner socket, agent.yaml and old profiles. Imported markers
+require signed snapshots even when approached through legacy session routes.
+Other markers retain local instructions. Central policy and shared text are
+applied once per execution. Local folders must already exist without aliases.
+Dynamic admin profiles remain local. No profile provides an OS sandbox.
 Tailscale encrypts inter-host traffic. Do not expose the listener publicly.
 
 ACP permission requests are automatically approved (`allow_once` preferred).

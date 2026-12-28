@@ -37,6 +37,19 @@ class Echo(Agent):
     async def prompt(self, session_id, prompt, **kwargs):
         self.counts[session_id] += 1
         text = prompt[-1].text
+        capture_dispatch = "LOCAL_SIGNED_FIXTURE" in text
+        if capture_dispatch:
+            capture = {
+                "options": self.session_options,
+                "blocks": [block.text for block in prompt],
+                "secret_env": any(
+                    k.startswith("HIVEMAKE_DISPATCH_") or k == "HIVEMAKE_OWNER_API_KEY"
+                    for k in os.environ
+                ),
+            }
+            with (self.cwd / "calls.jsonl").open("a") as handle:
+                handle.write(json.dumps(capture) + "\n")
+            text = '{"outcome":"resolve","message":"Simulated result."}'
         if text == "maintenance_probe":
             # Run a real subprocess inside this adapter's POSIX session.
             probe = Path(__file__).with_name("maintenance_probe.py")
@@ -83,7 +96,8 @@ class Echo(Agent):
             update=AgentMessageChunk(
                 sessionUpdate="agent_message_chunk",
                 content=TextContentBlock(
-                    type="text", text=f"turn {self.counts[session_id]}: {text}"
+                    type="text",
+                    text=text if capture_dispatch else f"turn {self.counts[session_id]}: {text}",
                 ),
             ),
         )

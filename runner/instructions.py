@@ -2,7 +2,7 @@
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .compose_scope import ScopeError, session_policy
 
@@ -70,8 +70,9 @@ class InstructionError(ValueError):
 @dataclass(frozen=True)
 class Instructions:
     profile: str
-    text: str
+    text: str = field(repr=False)
     sha256: str
+    central: bool = False
 
     def metadata(self, harness):
         return {

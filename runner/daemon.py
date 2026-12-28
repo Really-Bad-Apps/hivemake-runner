@@ -18,7 +18,9 @@ from byteforge_loki_logging import flush_logging
 
 from . import upgrade_control
 from .build_info import capture_running_build
+from .central import admit
 from .config import Config
+from .dispatch_auth import AUTHENTICATED, MANAGER, authenticate
 from .logging_setup import setup_logging
 from .manager import Manager, RunnerError
 from .registration import OWNER_KEY_ENV, heartbeat, identity
@@ -57,7 +59,8 @@ async def body(request, field, max_length):
 
 
 def create_control_app(manager):
-    app = web.Application(middlewares=[errors], client_max_size=256 * 1024)
+    app = web.Application(middlewares=[authenticate, errors], client_max_size=256 * 1024)
+    app[MANAGER] = manager
 
     async def health(request):
         return web.json_response({"status": "ok"})
@@ -85,6 +88,27 @@ def create_control_app(manager):
             request.match_info["session_id"], await body(request, "prompt", 65536)
         )
         return web.json_response(result, status=202)
+
+    async def capability(request):
+        lease = request.get(AUTHENTICATED)
+        if not lease:
+            raise RunnerError("signed_dispatch_required", 403)
+        return web.json_response({"protocol": 1, "enrollment": lease.enrollment})
+
+    async def central_execution(request):
+        lease = request.get(AUTHENTICATED)
+        if not lease or request.content_type != "application/json":
+            raise RunnerError("signed_dispatch_required", 403)
+        raw = await request.read()
+        execution_id = request.match_info["execution_id"]
+        await manager.refresh_async()
+        if manager.lease != lease or not manager.lease.fresh(request):
+            raise RunnerError("registration_changed", 503)
+        admission = admit(raw, execution_id, lease, manager.agents)
+        run = await manager.dispatch(
+            execution_id, admission.marker, admission.prompt, admission=admission
+        )
+        return web.json_response(run, status=202)
 
     async def execution(request):
         if request.content_type != "application/json":
@@ -153,6 +177,8 @@ def create_control_app(manager):
     app.add_routes(
         [
             web.get("/health", health),
+            web.get("/dispatch/v1/capability", capability),
+            web.put("/dispatch/v1/executions/{execution_id}", central_execution),
             web.get("/updates", update_status),
             web.get("/update-maintenance", update_maintenance),
             web.post("/update-maintenance", update_maintenance),

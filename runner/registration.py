@@ -10,6 +10,9 @@ from uuid import UUID, uuid4
 
 import aiohttp
 
+from .dispatch_auth import Lease
+from .manager import RunnerError
+
 logger = logging.getLogger(__name__)
 OWNER_KEY_ENV = "HIVEMAKE_OWNER_API_KEY"
 
@@ -47,6 +50,10 @@ async def register_once(client, config, manager, runner_id, display_name, key):
             for agent in manager.list_agents()["agents"]
         ],
     }
+    if manager.authenticated_dispatch:
+        if not config.hivemake_url.startswith("https://"):
+            raise ValueError("secure_registration_required")
+        payload["signed_dispatch"] = True
     if manager.running_build_supported:
         payload["running_build"] = (
             asdict(manager.running_build) if manager.running_build is not None else None
@@ -58,9 +65,26 @@ async def register_once(client, config, manager, runner_id, display_name, key):
         allow_redirects=False,
     ) as response:
         # Never log response bodies: reverse proxies can echo Authorization.
-        if response.status == 200:
+        if manager.authenticated_dispatch:
+            if response.status != 200:
+                manager.lease = None
+                return response.status
             try:
                 reply = await response.json()
+                if reply["id"] != runner_id:
+                    raise ValueError("wrong_runner")
+                lease = Lease.parse(runner_id, reply["dispatch_lease"])
+            except (ValueError, TypeError, KeyError, AttributeError, aiohttp.ContentTypeError):
+                manager.lease = None
+                return 403
+            previous = manager.lease
+            manager.lease = lease
+            if not previous or previous.targets != lease.targets:
+                await manager.refresh_async()
+        if response.status == 200:
+            try:
+                if not manager.authenticated_dispatch:
+                    reply = await response.json()
                 manager.running_build_supported = (
                     isinstance(reply, dict) and reply.get("running_build_supported") is True
                 )
@@ -107,7 +131,7 @@ async def heartbeat(config, manager, runner_id, display_name, key):
                         display_name,
                         status,
                     )
-            except (aiohttp.ClientError, TimeoutError) as exc:
+            except (aiohttp.ClientError, TimeoutError, RunnerError, ValueError) as exc:
                 manager.registered = False
                 logger.warning(
                     "runner_registration_failed runner_id=%s display_name=%s type=%s",

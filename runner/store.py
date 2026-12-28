@@ -38,6 +38,22 @@ class Store:
             run.update(status="interrupted", finished_at=now(), error="runner_restarted")
             self.save(run)
 
+    def require_dispatch_auth(self, enabled: bool) -> bool:
+        # Keep the network closed on restart even if a config rollback drops
+        # the opt-in flag. A conversion cannot be undone by a missing key.
+        with self.db:
+            if enabled:
+                self.db.execute(
+                    "CREATE TABLE IF NOT EXISTS dispatch_nonces "
+                    "(nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL)"
+                )
+            return (
+                self.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch_nonces'"
+                ).fetchone()
+                is not None
+            )
+
     def save(self, run):
         with self.db:
             self.db.execute(

@@ -1,15 +1,18 @@
 """Single-event-loop owner of sessions, admission, and run state."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import shutil
 import sqlite3
+import time
 from contextlib import suppress
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from . import upgrade_control
 from .acp_session import ACPSession
+from .central import Admission, matches
 from .delivery_journal import recover_retired_deliveries
 from .discovery import discover
 from .instructions import InstructionError, load_instructions
@@ -40,6 +43,8 @@ class Manager:
         self.config_path = None
         self.boot_id = str(uuid4())
         self.runner_id = None
+        self.authenticated_dispatch = store.require_dispatch_auth(config.authenticated_dispatch)
+        self.lease = None
         self.registered = False
         self.running_build = None
         self.running_build_supported = True
@@ -51,9 +56,27 @@ class Manager:
         self.refresh()
         recover_retired_deliveries(self.store.db)
 
+    def _discovery_options(self) -> dict:
+        return {"central": set(self.lease.targets)} if self.lease else {}
+
+    def _legacy_allowed(self, marker: str) -> None:
+        if not self.authenticated_dispatch:
+            return
+        if not self.lease or self.lease.expires <= time.time() or marker in self.lease.targets:
+            raise RunnerError("central_dispatch_required", 403)
+        # Renaming an imported marker must not reopen its workspace to legacy sessions.
+        agent = self.agents.get(marker)
+        if agent:
+            workspace = hashlib.sha256(agent.workspace.encode()).hexdigest()
+            if any(t["workspace_sha256"] == workspace for t in self.lease.targets.values()):
+                raise RunnerError("central_dispatch_required", 403)
+
     def refresh(self):
         self.agents, self.discovery = discover(
-            self.config.roots, self.config.commands, self.config.instruction_profiles
+            self.config.roots,
+            self.config.commands,
+            self.config.instruction_profiles,
+            **self._discovery_options(),
         )
         return self.list_agents()
 
@@ -79,6 +102,7 @@ class Manager:
             self.config.roots,
             self.config.commands,
             self.config.instruction_profiles,
+            **self._discovery_options(),
         )
         if not self.stopping:
             self.agents, self.discovery = agents, discovery
@@ -102,7 +126,16 @@ class Manager:
             "errors": self.discovery["errors"],
         }
 
-    def new_session(self, agent_id):
+    def new_session(self, agent_id, *, admission: Admission | None = None):
+        if admission is None:
+            self._legacy_allowed(agent_id)
+        elif (
+            not self.lease
+            or agent_id not in self.agents
+            or agent_id not in self.lease.targets
+            or not matches(self.agents[agent_id], self.lease.targets[agent_id])
+        ):
+            raise RunnerError("target_mismatch", 403)
         if self.stopping or upgrade_control.active(self):
             raise RunnerError("runner_stopping", 503)
         if agent_id not in self.agents:
@@ -114,8 +147,10 @@ class Manager:
         if not command or not shutil.which(command[0]):
             raise RunnerError("adapter_not_installed", 503)
         try:
-            instructions = load_instructions(
-                agent.instruction_profile, self.config.instruction_profiles
+            instructions = (
+                admission.instructions
+                if admission
+                else load_instructions(agent.instruction_profile, self.config.instruction_profiles)
             )
         except InstructionError as exc:
             raise RunnerError(str(exc), 503) from None
@@ -128,6 +163,7 @@ class Manager:
             "active_run": None,
             "valid": True,
             "instructions": instructions,
+            "receipt": admission.receipt if admission else None,
         }
         return self.get_session(session_id)
 
@@ -157,6 +193,10 @@ class Manager:
             raise RunnerError("storage_unavailable", 503)
         s = self._session(session_id)
         agent = s["agent"]
+        if s["receipt"] is None:
+            self._legacy_allowed(agent.id)
+        elif run_id != s["receipt"]["execution_id"]:
+            raise RunnerError("central_dispatch_required", 403)
         if not s["valid"]:
             raise RunnerError("session_expired", 409)
         if self.agents.get(agent.id) != agent:
@@ -183,6 +223,8 @@ class Manager:
             "error": None,
             "instructions": self.get_session(session_id)["instructions"],
         }
+        if s["receipt"]:
+            run["receipt"] = s["receipt"]
         try:
             self.store.save(run)
         except sqlite3.Error:
@@ -197,17 +239,22 @@ class Manager:
         })
         return dict(run)
 
-    async def dispatch(self, execution_id, agent_id, prompt):
+    async def dispatch(self, execution_id, agent_id, prompt, *, admission: Admission | None = None):
         """One durable run per caller execution UUID, including after restart."""
-        from uuid import UUID
+        if admission is None:
+            self._legacy_allowed(agent_id)
 
         execution_id = str(UUID(execution_id))
         existing = self.get_run_or_none(execution_id)
         if existing is not None:
-            if existing["agent_id"] != agent_id or existing["prompt"] != prompt:
+            if (
+                existing["agent_id"] != agent_id
+                or existing["prompt"] != prompt
+                or existing.get("receipt") != (admission.receipt if admission else None)
+            ):
                 raise RunnerError("execution_conflict", 409)
             return existing
-        session = self.new_session(agent_id)
+        session = self.new_session(agent_id, admission=admission)
         self.sessions[session["id"]]["auto_close"] = True
         try:
             return self.submit(session["id"], prompt, run_id=execution_id)
