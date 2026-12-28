@@ -10,7 +10,7 @@ import time
 from contextlib import suppress
 from uuid import UUID, uuid4
 
-from . import upgrade_control
+from . import admin_policy, upgrade_control
 from .acp_session import ACPSession
 from .central import Admission, matches
 from .delivery_journal import recover_retired_deliveries
@@ -57,7 +57,10 @@ class Manager:
         recover_retired_deliveries(self.store.db)
 
     def _discovery_options(self) -> dict:
-        return {"central": set(self.lease.targets)} if self.lease else {}
+        if not self.lease:
+            return {}
+        admins = {key for key, target in self.lease.targets.items() if admin_policy.FIELD in target}
+        return {"central": set(self.lease.targets), "admins": admins}
 
     def _legacy_allowed(self, marker: str) -> None:
         if not self.authenticated_dispatch:
@@ -225,6 +228,8 @@ class Manager:
         }
         if s["receipt"]:
             run["receipt"] = s["receipt"]
+            if admin_policy.private_run(run):
+                run["admin_binding"] = admin_policy.binding(self.lease, agent.id, run["receipt"])
         try:
             self.store.save(run)
         except sqlite3.Error:
@@ -254,6 +259,10 @@ class Manager:
             ):
                 raise RunnerError("execution_conflict", 409)
             return existing
+        if admission and admission.instructions.profile == admin_policy.ADMIN:
+            admin_policy.check_current(
+                self, self.lease.targets[agent_id][admin_policy.FIELD], admission.instructions
+            )
         session = self.new_session(agent_id, admission=admission)
         self.sessions[session["id"]]["auto_close"] = True
         try:
@@ -273,6 +282,18 @@ class Manager:
     def _emit(self, session, event):
         run = self.runs.get(session["active_run"])
         if run is None:
+            return
+        if admin_policy.private_run(run):
+            # Never persist private progress or return partial output through cancel/status.
+            content = event.get("content", {})
+            if (
+                event.get("sessionUpdate") == "agent_message_chunk"
+                and content.get("type") == "text"
+            ):
+                text = session.get("private_reply", "") + content.get("text", "")
+                if len(text) > MAX_OUTPUT:
+                    run["response_truncated"] = True
+                session["private_reply"] = text[:MAX_OUTPUT]
             return
         if event.get("sessionUpdate") == "agent_message_chunk":
             content = event.get("content", {})
@@ -326,7 +347,15 @@ class Manager:
                 session["runtime"].run_timeout = self.config.run_timeout
             async with asyncio.timeout(self.config.run_timeout):
                 reason = await session["runtime"].prompt(run["prompt"])
-            run["stop_reason"] = reason
+            if admin_policy.private_run(run):
+                if reason != "cancelled" and run["status"] != "cancelling":
+                    run["admin_outcome"] = (
+                        admin_policy.outcome(session.pop("private_reply", ""))
+                        if not run["response_truncated"] and reason == "end_turn"
+                        else "needs_human"
+                    )
+            else:
+                run["stop_reason"] = reason
             run["status"] = (
                 "cancelled"
                 if run["status"] == "cancelling" or reason == "cancelled"

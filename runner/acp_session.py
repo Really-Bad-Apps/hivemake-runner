@@ -144,7 +144,11 @@ class ACPSession:
                 + self.instructions.text
                 + "\n\nThe next content block is the request to handle under these instructions."
             ))
-        if self.first_prompt and self.unattended and not central:
+        if (
+            self.first_prompt
+            and self.unattended
+            and (not central or self.instructions.profile == "ticket-admin")
+        ):
             lifecycle = UNATTENDED_TURN_INSTRUCTIONS
             if self.run_timeout is not None:
                 lifecycle += (

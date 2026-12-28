@@ -268,7 +268,7 @@ Keep the local owner socket, agent.yaml and old profiles. Imported markers
 require signed snapshots even when approached through legacy session routes.
 Other markers retain local instructions. Central policy and shared text are
 applied once per execution. Local folders must already exist without aliases.
-Dynamic admin profiles remain local. No profile provides an OS sandbox.
+No profile provides an OS sandbox.
 Tailscale encrypts inter-host traffic. Do not expose the listener publicly.
 
 ACP permission requests are automatically approved (`allow_once` preferred).
@@ -278,6 +278,54 @@ the host; the runner does not initiate login or fall back to API-key billing.
 Prompts, responses and events can contain private data. Logs omit prompt content,
 adapter stderr and registration credentials. Keep credentials, state and local
 configuration out of Git.
+
+## Private admin equivalence check
+
+Unconverted admins keep their local profiles. The synthetic opt-in path requires a
+confirmed per-marker `admin_scope_sha256`, signed admin capability and a sealed
+installation. No release or registration enables this path. Drain attempts and
+finish active decisions and recovery journals before any enrollment change.
+
+The central `ticket-admin` revision holds the public operating procedure as
+plain UTF-8 text. The verified owner can change procedures in HiveMake, for
+example by requiring two stable health samples before maintenance. The next
+new attempt uses the approved procedure. Rollback creates another central
+revision. Neither operation writes a host policy file.
+
+The runner verifies both documents and renders the sealed local profile using
+installed grants, host and account checks, current private restrictions and
+live Compose ownership minus reservations. The enrollment scope hash covers
+this exact local text. Only the local profile supplies configuration. Central
+prose never goes through grant substitution or service discovery. The runner
+places the procedure verbatim before a fixed precedence statement and the
+binding local profile. It rejects reserved delimiters, scope declarations and
+placeholder syntax. The combined text must fit 65,536 UTF-8 bytes. The shared
+lifecycle must still match the installed unattended instructions.
+
+The owner reviews the meaning of the procedure. The runner cannot detect
+contradictory prose or enforce an OS sandbox. Local limits remain binding and
+conflicts require human handling. Changed service access, local policy or private
+restrictions require separate scope review. Static scopes and extra folders
+remain unsupported. A signed preview returns only the effective text hash.
+The runner recomputes it and checks the pinned value before launch.
+
+At admission the runner freezes that text for the session. It persists the
+received and effective policy hashes and a local enrollment binding. Recovery
+uses the same execution and request, even after a restart or inventory change.
+Interrupted attempts stay interrupted. New attempts must pass live checks.
+The result contains IDs, status, bounded outcome and receipt only. The runner
+discards private progress and free-form answers. Ambiguous output, clarification
+or redirect requests go to human handling. The local harness sees the effective
+instructions. Keep the harness and its own data under owner control.
+
+For a private amendment, review the exact local diff in the owner terminal.
+Use an owner-only file at `<update-root>/private-proposals/<proposal_id>.json`
+with exactly `proposal_id`, `runner_id`, `ticket_id`, `base`, `profile`,
+`before` and `after`. Verify the SHA-256 of the exact file bytes before approving
+its UUID and digest in HiveMake. Keep the file local through activation. A file
+alone grants nothing. The existing verified decision, idle checks, journal and
+activation receipt still apply. A changed scope digest requires fresh review
+before new work can start.
 
 ## Development
 

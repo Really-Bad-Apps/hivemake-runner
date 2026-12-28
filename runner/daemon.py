@@ -3,6 +3,8 @@
 import argparse
 import asyncio
 import fcntl
+import hashlib
+import json
 import logging
 import os
 import signal
@@ -16,9 +18,9 @@ from pathlib import Path
 from aiohttp import web
 from byteforge_loki_logging import flush_logging
 
-from . import upgrade_control
+from . import admin_policy, upgrade_control
 from .build_info import capture_running_build
-from .central import admit
+from .central import admit, preview_admin
 from .config import Config
 from .dispatch_auth import AUTHENTICATED, MANAGER, authenticate
 from .logging_setup import setup_logging
@@ -93,7 +95,41 @@ def create_control_app(manager):
         lease = request.get(AUTHENTICATED)
         if not lease:
             raise RunnerError("signed_dispatch_required", 403)
-        return web.json_response({"protocol": 1, "enrollment": lease.enrollment})
+        admin = request.path.endswith("/admin")
+        if admin and not any(admin_policy.FIELD in t for t in lease.targets.values()):
+            raise RunnerError("admin_import_required", 403)
+        return web.json_response({"protocol": 2 if admin else 1, "enrollment": lease.enrollment})
+
+    async def admin_preview(request: web.Request) -> web.Response:
+        lease = request.get(AUTHENTICATED)
+        if not lease or request.content_type != "application/json":
+            raise RunnerError("signed_dispatch_required", 403)
+        marker = request.match_info["marker"]
+        target = lease.targets.get(marker, {})
+        effective = await asyncio.to_thread(preview_admin, await request.read(), target, manager)
+        if manager.lease != lease or not manager.lease.fresh(request):
+            raise RunnerError("registration_changed", 503)
+        return web.json_response({"effective_policy_sha256": effective})
+
+    def check_binding(request: web.Request, run: dict) -> None:
+        lease = request.get(AUTHENTICATED)
+        if not admin_policy.private_run(run):
+            return
+        receipt = run.get("receipt")
+        meta = run.get("instructions")
+        if (
+            not isinstance(meta, dict)
+            or meta.get("profile") != admin_policy.ADMIN
+            or not isinstance(receipt, dict)
+            or receipt.get("execution_id") != run["id"]
+            or meta.get("sha256") != receipt.get("effective_policy_sha256")
+            or (
+                lease
+                and admin_policy.binding(lease, run["agent_id"], receipt)
+                != run.get("admin_binding")
+            )
+        ):
+            raise RunnerError("execution_conflict", 409)
 
     async def central_execution(request):
         lease = request.get(AUTHENTICATED)
@@ -101,14 +137,38 @@ def create_control_app(manager):
             raise RunnerError("signed_dispatch_required", 403)
         raw = await request.read()
         execution_id = request.match_info["execution_id"]
+        # Exact admin replays recover the existing durable result even if local
+        # discovery has since changed. Never regenerate or relaunch the attempt.
+        existing = manager.get_run_or_none(execution_id)
+        if existing and admin_policy.private_run(existing):
+            check_binding(request, existing)
+            receipt = existing["receipt"]
+            if (
+                hashlib.sha256(raw).hexdigest() != receipt["request_sha256"]
+                or json.loads(raw)["admin_effective_sha256"] != receipt["effective_policy_sha256"]
+            ):
+                raise RunnerError("execution_conflict", 409)
+            return web.json_response(admin_policy.status_only(existing), status=202)
         await manager.refresh_async()
         if manager.lease != lease or not manager.lease.fresh(request):
             raise RunnerError("registration_changed", 503)
-        admission = admit(raw, execution_id, lease, manager.agents)
+        if any(admin_policy.FIELD in t for t in lease.targets.values()):
+            agents = manager.agents
+            admission = await asyncio.to_thread(
+                admit, raw, execution_id, lease, agents, manager=manager
+            )
+            if (
+                manager.lease != lease
+                or not manager.lease.fresh(request)
+                or manager.agents.get(admission.marker) != agents[admission.marker]
+            ):
+                raise RunnerError("registration_changed", 503)
+        else:
+            admission = admit(raw, execution_id, lease, manager.agents)
         run = await manager.dispatch(
             execution_id, admission.marker, admission.prompt, admission=admission
         )
-        return web.json_response(run, status=202)
+        return web.json_response(admin_policy.status_only(run), status=202)
 
     async def execution(request):
         if request.content_type != "application/json":
@@ -127,10 +187,14 @@ def create_control_app(manager):
         return web.json_response(result, status=202)
 
     async def run(request):
-        return web.json_response(manager.get_run(request.match_info["run_id"]))
+        result = manager.get_run(request.match_info["run_id"])
+        check_binding(request, result)
+        return web.json_response(admin_policy.status_only(result))
 
     async def cancel(request):
-        return web.json_response(manager.cancel(request.match_info["run_id"]), status=202)
+        run_id = request.match_info["run_id"]
+        check_binding(request, manager.get_run(run_id))
+        return web.json_response(admin_policy.status_only(manager.cancel(run_id)), status=202)
 
     async def retired_terminal_reply(request: web.Request) -> web.Response:
         return web.json_response({"error": "terminal_replies_retired"}, status=410)
@@ -178,6 +242,8 @@ def create_control_app(manager):
         [
             web.get("/health", health),
             web.get("/dispatch/v1/capability", capability),
+            web.get("/dispatch/v1/capability/admin", capability),
+            web.post("/dispatch/v1/admin-preview/{marker}", admin_preview),
             web.put("/dispatch/v1/executions/{execution_id}", central_execution),
             web.get("/updates", update_status),
             web.get("/update-maintenance", update_maintenance),

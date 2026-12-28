@@ -6,11 +6,14 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
+from . import admin_policy
 from .discovery import Agent
 from .dispatch_auth import Lease
 from .instructions import Instructions
+from .updates.models import unique_fields
 
 LIMIT = 65536
 
@@ -58,22 +61,44 @@ def _root(value: str) -> bool:
 def matches(agent: Agent, target: dict) -> bool:
     return (
         agent.harness == target["harness"]
-        and agent.instruction_profile != "ticket-admin"
+        and (agent.instruction_profile == admin_policy.ADMIN) == (admin_policy.FIELD in target)
         and _digest(agent.workspace.encode()) == target["workspace_sha256"]
     )
 
 
-def _instructions(agent: Agent, data: dict) -> Instructions:
-    policy, rules, folders = data["policy"], data["instructions"], data["allowed_folders"]
+def _documents(policy: dict, rules: dict) -> None:
     if (
         set(policy) != {"id", "name", "version", "sha256", "text"}
         or set(rules) != {"version", "sha256", "text"}
-        or policy["name"] not in ("ticket-read-only", "ticket-workspace-agent")
+        or policy["name"] not in ("ticket-read-only", "ticket-workspace-agent", admin_policy.ADMIN)
         or str(UUID(policy["id"])) != policy["id"]
     ):
         raise ValueError("invalid_policy")
     _document(policy)
     _document(rules)
+
+
+def preview_admin(raw: bytes, target: dict, manager: Any) -> str:
+    """Signed, read-only composition. No ticket, reservation or harness."""
+    try:
+        data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
+        if set(data) != {"policy", "instructions"} or admin_policy.FIELD not in target:
+            raise ValueError
+        policy, rules = data["policy"], data["instructions"]
+        _documents(policy, rules)
+        if policy["name"] != admin_policy.ADMIN:
+            raise ValueError
+        return admin_policy.resolve(manager, dict(data, target=target, allowed_folders=[])).sha256
+    except Exception:
+        raise ValueError("invalid_admin_preview") from None
+
+
+def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
+    policy, rules, folders = data["policy"], data["instructions"], data["allowed_folders"]
+    _documents(policy, rules)
+    admin = agent.instruction_profile == admin_policy.ADMIN
+    if admin != (policy["name"] == admin_policy.ADMIN) or (admin and folders != []):
+        raise ValueError("profile_mismatch")
     if (
         not _root(agent.workspace)
         or not isinstance(folders, list)
@@ -82,6 +107,11 @@ def _instructions(agent: Agent, data: dict) -> Instructions:
         or len(set(folders)) != len(folders)
     ):
         raise ValueError("invalid_folders")
+    if admin:
+        instructions = admin_policy.resolve(manager, data)
+        if data["admin_effective_sha256"] != instructions.sha256:
+            raise ValueError("admin_preview_changed")
+        return instructions
     text = (
         rules["text"]
         + "\n\n"
@@ -93,7 +123,9 @@ def _instructions(agent: Agent, data: dict) -> Instructions:
     return Instructions(policy["name"], text, policy["sha256"], central=True)
 
 
-def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -> Admission:
+def _admit(
+    raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent], manager: Any
+) -> Admission:
     data = json.loads(raw.decode())
     if (
         len(raw) >= 256 * 1024
@@ -106,6 +138,7 @@ def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -
             "policy",
             "instructions",
             "allowed_folders",
+            *(["admin_effective_sha256"] if admin_policy.FIELD in data["target"] else []),
         }
         or json.dumps(
             data, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
@@ -126,6 +159,11 @@ def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -
             "hive_id": target["hive_id"],
             "marker": marker,
             "machine": lease.machine,
+            **(
+                {admin_policy.FIELD: target[admin_policy.FIELD]}
+                if admin_policy.FIELD in target
+                else {}
+            ),
         }
         or data["agent_id"] != target["agent_id"]
         or not matches(agents[marker], target)
@@ -146,7 +184,7 @@ def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -
         != {"runner_id": lease.runner, "owner_id": lease.owner, "runner_agent_id": marker}
     ):
         raise ValueError("ticket_mismatch")
-    instructions = _instructions(agents[marker], data)
+    instructions = _instructions(agents[marker], data, manager)
     policy, rules = data["policy"], data["instructions"]
     receipt = {
         "execution_id": execution,
@@ -156,13 +194,15 @@ def _admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -
         "policy_sha256": policy["sha256"],
         "instructions_version": rules["version"],
         "instructions_sha256": rules["sha256"],
-        "effective_policy_sha256": policy["sha256"],
+        "effective_policy_sha256": instructions.sha256,
     }
     return Admission(marker, prompt, instructions, receipt)
 
 
-def admit(raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent]) -> Admission:
+def admit(
+    raw: bytes, execution: str, lease: Lease, agents: dict[str, Agent], *, manager: Any = None
+) -> Admission:
     try:
-        return _admit(raw, execution, lease, agents)
+        return _admit(raw, execution, lease, agents, manager)
     except (ValueError, TypeError, AttributeError, KeyError, OSError, RuntimeError):
         raise ValueError("invalid_central_request") from None

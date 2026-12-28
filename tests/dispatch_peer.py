@@ -12,6 +12,8 @@ from runner.daemon import create_control_app
 from runner.manager import Manager
 from runner.registration import register_once
 from runner.store import Store
+from runner.updates.control import load_generation
+from tests.admin_fixture import RELEASE, fake_identity
 
 
 class RegistrationReply:
@@ -54,9 +56,16 @@ async def main() -> None:
         startup_timeout=5,
         run_timeout=15,
     )
+    path = fixture / "updates/releases" / RELEASE / "runner.yaml"
+    if path.exists():
+        fake_identity()
+        config = Config.load(path)
     store = Store(fixture / "runs.sqlite3")
     manager = Manager(config, store)
     manager.runner_id = runner_id
+    if path.exists():
+        manager.config_path = path
+        manager.generation = load_generation(path)
     for _ in range(2):
         status = await register_once(
             RegistrationReply(), config, manager, runner_id, "Fixture", "hm_owner_fixture"

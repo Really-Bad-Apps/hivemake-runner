@@ -47,9 +47,36 @@ class Echo(Agent):
                     for k in os.environ
                 ),
             }
+            content = "".join(capture["blocks"]) + self.session_options.get("systemPrompt", {}).get(
+                "append", ""
+            )
+            if "PRIVATE_FIXTURE_LIMIT" in content:
+                assert content.count("PRIVATE_FIXTURE_LIMIT") == 1
+                assert content.count("Unattended execution lifecycle:") == 1
+                assert (
+                    "- Owned services eligible for ticket-requested deployment: privateapp"
+                    in content.splitlines()
+                )
+                capture = {"admin": True, "secret_env": capture["secret_env"]}
+                assert content.count("## Owner-approved operating procedure") == 1
+                assert content.count("## Binding local policy") == 1
+                assert (
+                    "- Compose-derived reserved services (v1): reservedproxy"
+                    in content.splitlines()
+                )
+                if "Compare two health samples" in content:
+                    assert content.count("Compare two health samples") == 1
+                    assert "record the initial health" not in content
+                    assert "Defer maintenance if the error count rises." in content
+                    capture["revised"] = True
+                else:
+                    assert content.count("record the initial health") == 1
             with (self.cwd / "calls.jsonl").open("a") as handle:
                 handle.write(json.dumps(capture) + "\n")
             text = '{"outcome":"resolve","message":"Simulated result."}'
+            if capture.get("admin"):
+                text = '{"outcome":"resolve","message":"PRIVATE_FIXTURE_LIMIT privateapp reservedproxy"}'
+
         if text == "maintenance_probe":
             # Run a real subprocess inside this adapter's POSIX session.
             probe = Path(__file__).with_name("maintenance_probe.py")

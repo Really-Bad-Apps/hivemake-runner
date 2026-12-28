@@ -5,12 +5,13 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import aiohttp
 
+from ..compose_scope import read_owned
 from ..registration import OWNER_KEY_ENV
 from ..upgrade_state import atomic_write
 from . import delegated, retry
@@ -18,7 +19,16 @@ from .bundle import validate_owner
 from .engine import Engine
 from .grants import Approval, GrantChange, hashes, installed, restore_change
 from .integrity import generation_path, supports_recovery, verify_generation
-from .models import Enrollment, Manifest, Transaction, UpdateError, canonical, digest
+from .models import (
+    HEX,
+    Enrollment,
+    Manifest,
+    Transaction,
+    UpdateError,
+    canonical,
+    digest,
+    unique_fields,
+)
 from .state import blocked, current, directory_lock, save, schedule, settings_lock, transaction
 from .systemd import LEGACY, Timer, publish, remember
 
@@ -48,8 +58,49 @@ class Decision(Approval):
     ticket_id: str
     base: str
     profile: str
-    before: str
-    after: str
+    before: str | None = field(default=None, repr=False)
+    after: str | None = field(default=None, repr=False)
+    proposal_id: str | None = None
+    proposal_sha256: str | None = None
+
+    def _valid_change(self) -> bool:
+        if self.proposal_id is not None or self.proposal_sha256 is not None:
+            return (
+                self.profile == "ticket-admin"
+                and self.before is None
+                and self.after is None
+                and isinstance(self.proposal_id, str)
+                and isinstance(self.proposal_sha256, str)
+                and str(UUID(self.proposal_id)) == self.proposal_id
+                and bool(HEX.fullmatch(self.proposal_sha256))
+            )
+        return self.before != self.after and all(
+            isinstance(s, str) and s.strip() and len(s) <= 4096 and "\x00" not in s
+            for s in (self.before, self.after)
+        )
+
+    def _local(self, owner: Enrollment) -> "Decision":
+        """Resolve only a private owner file bound to the exact verified decision."""
+        try:
+            self.validate(owner, self.base)
+            path = Path(owner.root) / "private-proposals" / (self.proposal_id + ".json")
+            raw = read_owned(path, private=True)
+            if digest(raw) != self.proposal_sha256:
+                raise ValueError
+            data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
+            before, after = data.pop("before"), data.pop("after")
+            if data != {
+                key: getattr(self, key)
+                for key in ("proposal_id", "runner_id", "ticket_id", "base", "profile")
+            }:
+                raise ValueError
+            local = replace(
+                self, before=before, after=after, proposal_id=None, proposal_sha256=None
+            )
+            local.validate(owner, self.base)
+            return local
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            raise UpdateError("invalid_private_proposal") from None
 
     def validate(self, owner: Enrollment, base: str) -> None:
         if (
@@ -60,15 +111,13 @@ class Decision(Approval):
             or type(self.expires_at) is not int
             or not time.time() < self.expires_at <= time.time() + 86460
             or self.profile not in owner.profiles
-            or self.before == self.after
-            or any(
-                not isinstance(s, str) or not s.strip() or len(s) > 4096 or "\x00" in s
-                for s in (self.before, self.after)
-            )
+            or not self._valid_change()
         ):
             raise UpdateError("invalid_policy_decision")
 
     def amend(self, owner: Enrollment) -> Enrollment:
+        if self.proposal_id is not None:
+            return self._local(owner).amend(owner)
         grant = owner.profiles[self.profile]
         start = grant.restrictions.find(self.before)
         if start < 0 or start != grant.restrictions.rfind(self.before):

@@ -38,7 +38,7 @@ class Agent:
         return asdict(self)
 
 
-def discover(roots, commands, instruction_profiles=None, central=()):
+def discover(roots, commands, instruction_profiles=None, central=(), admins=()):
     agents, errors, seen, duplicates = {}, [], set(), set()
     for root in roots:
         if root.is_symlink() or not root.is_dir():
@@ -112,9 +112,11 @@ def discover(roots, commands, instruction_profiles=None, central=()):
         ready = bool(command and shutil.which(command[0]))
         unavailable_reason = None if ready else "adapter_not_installed"
         try:
-            if agent.id in central and agent.instruction_profile == "ticket-admin":
+            if agent.id in central and (agent.instruction_profile == "ticket-admin") != (
+                agent.id in admins
+            ):
                 raise InstructionError("admin_import_deferred")
-            if agent.id not in central:
+            if agent.id not in central or agent.id in admins:
                 load_instructions(agent.instruction_profile, instruction_profiles or {})
         except InstructionError as exc:
             ready, unavailable_reason = False, str(exc)

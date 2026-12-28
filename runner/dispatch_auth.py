@@ -44,6 +44,13 @@ class Lease:
         for marker, target in data["targets"].items():
             if (
                 not re.fullmatch("[a-z0-9][a-z0-9_-]{0,63}", marker)
+                or not isinstance(target, dict)
+                or set(target) - {"admin_scope_sha256"}
+                != {"agent_id", "hive_id", "harness", "workspace_sha256"}
+                or (
+                    "admin_scope_sha256" in target
+                    and not re.fullmatch("[a-f0-9]{64}", target["admin_scope_sha256"])
+                )
                 or target["harness"] not in ("codex", "claude")
                 or not re.fullmatch("[a-f0-9]{64}", target["workspace_sha256"])
             ):

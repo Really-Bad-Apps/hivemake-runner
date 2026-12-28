@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from aiohttp import web
 
+from runner import admin_policy
 from runner.acp_session import central_prompt
 from runner.central import admit
 from runner.daemon import create_control_app
@@ -283,3 +284,69 @@ async def test_lease_change_during_discovery(
         path, headers=headers(lease, "PUT", path, raw=changed), content=changed
     )
     assert conflict.status_code == 409 and conflict.json()["error"] == "execution_conflict"
+
+
+async def test_private_recovery_requires_same_import(
+    network, manager: Manager, lease: Lease
+) -> None:
+    run_id = str(uuid4())
+    raw = pack({"admin_effective_sha256": "b" * 64})
+    lease.targets["demo"][admin_policy.FIELD] = "c" * 64
+    receipt = {
+        "execution_id": run_id,
+        "effective_policy_sha256": "b" * 64,
+        "request_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    manager.store.save(
+        dict(
+            id=run_id,
+            agent_id="demo",
+            instructions={"profile": admin_policy.ADMIN, "sha256": "b" * 64},
+            status="interrupted",
+            receipt=receipt,
+            admin_binding=admin_policy.binding(lease, "demo", receipt),
+        )
+    )
+    for changed in (
+        replace(lease, owner=str(uuid4())),
+        replace(lease, enrollment=str(uuid4())),
+        replace(lease, targets={"demo": dict(lease.targets["demo"], hive_id=str(uuid4()))}),
+        replace(lease, expires=int(time.time()) + 60),
+    ):
+        manager.lease = changed
+        for verb, path in (
+            ("PUT", f"/dispatch/v1/executions/{run_id}"),
+            ("GET", f"/runs/{run_id}"),
+            ("POST", f"/runs/{run_id}/cancel"),
+        ):
+            body = raw if verb == "PUT" else b""
+            response = await network.request(
+                verb, path, content=body, headers=headers(changed, verb, path, raw=body)
+            )
+            if changed == lease:
+                assert response.status_code in (200, 202)
+                assert response.json()["receipt"] == receipt
+            else:
+                assert response.status_code == 409
+            assert "admin_binding" not in response.text
+    stored = manager.get_run(run_id)
+    for damaged in (
+        None,
+        {},
+        receipt | {"effective_policy_sha256": "a" * 64},
+        receipt | {"private": "private-content"},
+        receipt | {"policy_version": 9},
+    ):
+        manager.store.save(stored | {"receipt": damaged, "response": "private-content"})
+        for verb, path in (
+            ("PUT", f"/dispatch/v1/executions/{run_id}"),
+            ("GET", f"/runs/{run_id}"),
+            ("POST", f"/runs/{run_id}/cancel"),
+        ):
+            body = raw if verb == "PUT" else b""
+            reply = await network.request(
+                verb, path, content=body, headers=headers(lease, verb, path, raw=body)
+            )
+            assert reply.status_code == 409
+            assert "private-content" not in reply.text
+    assert not manager.tasks
