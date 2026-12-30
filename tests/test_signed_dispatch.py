@@ -1,5 +1,6 @@
 """Private transport checks against a local aiohttp listener, using ephemeral secrets."""
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -12,14 +13,42 @@ import httpx
 import pytest
 import pytest_asyncio
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
-from runner import admin_policy
+from runner import admin_policy, local_policy
 from runner.acp_session import central_prompt
 from runner.central import admit
+from runner.config import Config
 from runner.daemon import create_control_app
 from runner.dispatch_auth import HEADER, Lease
 from runner.manager import Manager, RunnerError
 from runner.store import Store
+from runner.updates import delegated
+from runner.updates.control import load_generation
+from runner.updates.models import digest
+from tests.policy_fixture import PRIVATE, override, prepare
+
+READ_ONLY = "ticket-read-only"
+WORKSPACE = "ticket-workspace-agent"
+
+
+def install(
+    manager: Manager, lease: Lease, profile: str = READ_ONLY, *, timeout: float = 12.5
+) -> Path:
+    """Seal an entirely synthetic installation under the test account."""
+    config = manager.config
+    project = config.roots[0]
+    harness = lease.targets["demo"]["harness"]
+    (project / "agent.yaml").write_text(
+        f"version: 1\nid: demo\nharness: {harness}\nrunner:\n  instruction_profile: {profile}\n"
+    )
+    path = prepare(replace(config, run_timeout=timeout), lease.runner, profile)
+    manager.runner_id = lease.runner
+    manager.config_path = path
+    manager.config = Config.load(path)
+    manager.generation = load_generation(path)
+    manager.refresh()
+    return manager.config.auto_update
 
 
 @pytest.fixture
@@ -163,17 +192,22 @@ def test_exact_payload_and_private_scope(manager: Manager, lease: Lease, tmp_pat
     execution = data["target"]["execution_id"]
     link = tmp_path / "alias"
     link.symlink_to(tmp_path, target_is_directory=True)
-    assert admit(pack(data), execution, lease, manager.agents).marker == "demo"
+    with pytest.raises(ValueError, match="invalid_central_request"):
+        admit(pack(data), execution, lease, manager.agents, manager=manager)
+    install(manager, lease)
+    assert admit(pack(data), execution, lease, manager.agents, manager=manager).marker == "demo"
     for text in ("é" * 32768, "é" * 32769):
         data["instructions"].update(text=text, sha256=hashlib.sha256(text.encode()).hexdigest())
         if len(text.encode()) == 65536:
             assert (
-                admit(pack(data), execution, lease, manager.agents).receipt["instructions_sha256"]
+                admit(pack(data), execution, lease, manager.agents, manager=manager).receipt[
+                    "instructions_sha256"
+                ]
                 == data["instructions"]["sha256"]
             )
         else:
             with pytest.raises(ValueError):
-                admit(pack(data), execution, lease, manager.agents)
+                admit(pack(data), execution, lease, manager.agents, manager=manager)
     data = message(lease)
     execution = data["target"]["execution_id"]
     for change in (
@@ -189,10 +223,10 @@ def test_exact_payload_and_private_scope(manager: Manager, lease: Lease, tmp_pat
         {"agent_id": str(uuid4())},
     ):
         with pytest.raises(ValueError, match="invalid_central_request"):
-            admit(pack({**data, **change}), execution, lease, manager.agents)
+            admit(pack({**data, **change}), execution, lease, manager.agents, manager=manager)
     del data["allowed_folders"]
     with pytest.raises(ValueError):
-        admit(pack(data), execution, lease, manager.agents)
+        admit(pack(data), execution, lease, manager.agents, manager=manager)
 
 
 def test_central_prompt_preserves_grant_and_schedule_once() -> None:
@@ -256,6 +290,7 @@ async def test_lease_change_during_discovery(
     monkeypatch: pytest.MonkeyPatch,
     change: str,
 ) -> None:
+    install(manager, lease)
     data = message(lease)
     execution = data["target"]["execution_id"]
     path = "/dispatch/v1/executions/" + execution
@@ -350,3 +385,282 @@ async def test_private_recovery_requires_same_import(
             assert reply.status_code == 409
             assert "private-content" not in reply.text
     assert not manager.tasks
+
+
+def central_message(lease: Lease, profile: str) -> dict:
+    data = message(lease)
+    data["prompt"] = data["prompt"].replace(
+        '"id":', '"description":"LOCAL_SIGNED_FIXTURE","id":', 1
+    )
+    data["policy"].update(
+        name=profile, text="Reviewed procedure β", sha256=digest("Reviewed procedure β".encode())
+    )
+    data["instructions"].update(
+        text="Shared lifecycle Ω", sha256=digest("Shared lifecycle Ω".encode())
+    )
+    return data
+
+
+@pytest.mark.parametrize("profile", [READ_ONLY, WORKSPACE])
+@pytest.mark.parametrize("harness", ["codex", "claude"])
+async def test_sealed_non_admin_delivery(
+    network: httpx.AsyncClient,
+    manager: Manager,
+    lease: Lease,
+    profile: str,
+    harness: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    lease.targets["demo"]["harness"] = harness
+    root = install(manager, lease, profile)
+    data = central_message(lease, profile)
+    if profile == WORKSPACE:
+        extra = root.parent / "allowed"
+        extra.mkdir()
+        data["allowed_folders"] = [str(extra)]
+    execution = data["target"]["execution_id"]
+    path = "/dispatch/v1/executions/" + execution
+    raw = pack(data)
+    proof = headers(lease, "PUT", path, raw=raw)
+    reply = await network.put(path, headers=proof, content=raw)
+    assert reply.status_code == 202
+    assert reply.headers[HEADER] == lease.mac(["reply", proof[HEADER], 202, digest(reply.content)])
+    assert "policy_binding" not in reply.json()
+    receipt = reply.json()["receipt"]
+    assert (
+        receipt["effective_policy_sha256"] == receipt["policy_sha256"] == data["policy"]["sha256"]
+    )
+    assert receipt["instructions_sha256"] == data["instructions"]["sha256"]
+    assert receipt["request_sha256"] == digest(raw)
+    await manager.tasks[execution]
+    stored = manager.store.get(execution)
+    assert stored["status"] == "completed"
+    assert json.loads(stored["response"])["message"] == "Simulated result."
+    calls = manager.config.roots[0] / "calls.jsonl"
+    capture = json.loads(calls.read_text())
+    system = capture["options"].get("systemPrompt", {}).get("append", "")
+    content = system + "".join(capture["blocks"])
+    assert bool(system) == (harness == "claude")
+    for item in (
+        PRIVATE,
+        "Shared lifecycle Ω",
+        "Reviewed procedure β",
+        "Configured runner run_timeout: 12.5 seconds.",
+        "Owner restrictions (remain binding):",
+    ):
+        assert content.count(item) == 1
+    assert "LOCAL_TEMPLATE_ONLY" not in content and "Unattended execution lifecycle:" not in content
+    assert (
+        content.index("Reviewed procedure β")
+        < content.index("take precedence")
+        < content.index(PRIVATE)
+    )
+    assert "extra folders (JSON): " + json.dumps(data["allowed_folders"]) in content
+    assert not stored["events"]
+    assert "Synthetic owner boundary" not in repr(stored) + caplog.text + reply.text
+    assert not capture["secret_env"]
+    # A reboot with missing local evidence can recover a prior admission, never start a new run.
+    (root / "enrollment.json").unlink()
+    second = Store(manager.config.state_dir / "runs.sqlite3")
+    restarted = Manager(manager.config, second)
+    restarted.lease = lease
+    restarted.runner_id = lease.runner
+    try:
+        async with TestClient(TestServer(create_control_app(restarted))) as peer:
+            replay = await peer.put(path, headers=headers(lease, "PUT", path, raw=raw), data=raw)
+            assert replay.status == 202 and (await replay.json())["receipt"] == receipt
+            changed = pack(data | {"allowed_folders": [str(root)]})
+            conflict = await peer.put(
+                path, headers=headers(lease, "PUT", path, raw=changed), data=changed
+            )
+            assert conflict.status == 409
+            restarted.lease = replace(lease, enrollment=str(uuid4()))
+            status = "/runs/" + execution
+            assert (
+                await peer.get(status, headers=headers(restarted.lease, "GET", status))
+            ).status == 409
+            assert not restarted.tasks and not restarted.sessions
+    finally:
+        await restarted.shutdown()
+        second.close()
+    assert len(calls.read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "unsealed",
+        "missing",
+        "permissions",
+        "authority",
+        "template",
+        "rendered",
+        "pending",
+        "marker",
+        "different_profile",
+        "reserved",
+        "timeout",
+        "delegated_missing",
+    ],
+)
+async def test_non_admin_never_falls_back(
+    network: httpx.AsyncClient,
+    manager: Manager,
+    lease: Lease,
+    fault: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root = install(manager, lease)
+    enrollment = root / "enrollment.json"
+    data = central_message(lease, READ_ONLY)
+    if fault == "unsealed":
+        manager.config = replace(manager.config, auto_update=None)
+    elif fault == "missing":
+        enrollment.unlink()
+    elif fault == "permissions":
+        enrollment.chmod(0o644)
+    elif fault == "authority":
+        enrollment.write_text(enrollment.read_text().replace("Synthetic", "Changed"))
+    elif fault == "template":
+        (manager.config_path.parent / "policies/ticket-read-only.json").write_text("{}")
+    elif fault == "rendered":
+        manager.config.instruction_profiles[READ_ONLY].write_text("wrong")
+    elif fault == "pending":
+        (root / "grant-change.json").write_text(PRIVATE)
+    elif fault == "marker":
+        (manager.config.roots[0] / "agent.yaml").write_text(
+            "version: 1\nid: demo\nharness: codex\n"
+        )
+    elif fault == "different_profile":
+        data["policy"]["name"] = WORKSPACE
+    elif fault in ("reserved", "timeout"):
+        doc = data["policy"] if fault == "reserved" else data["instructions"]
+        text = (
+            "Owner restrictions (remain binding):"
+            if fault == "reserved"
+            else "Configured runner run_timeout: 99"
+        )
+        doc.update(text=text, sha256=digest(text.encode()))
+    elif fault == "delegated_missing":
+        (root / delegated.BOUND).write_text(manager.generation["authority"])
+    raw = pack(data)
+    execution = data["target"]["execution_id"]
+    path = "/dispatch/v1/executions/" + execution
+    reply = await network.put(path, headers=headers(lease, "PUT", path, raw=raw), content=raw)
+    if fault == "delegated_missing":
+        # An incomplete delegated journal already blocks discovery.
+        assert reply.status_code == 503 and reply.json() == {"error": "runner_stopping"}
+    else:
+        assert reply.status_code == 400 and reply.json() == {"error": "invalid_request"}
+    assert not manager.tasks and not manager.sessions and manager.store.get(execution) is None
+    assert PRIVATE not in caplog.text + reply.text and str(root) not in caplog.text + reply.text
+
+
+def test_delegated_limits_replace_base_and_recheck_before_launch(
+    manager: Manager, lease: Lease
+) -> None:
+    root = install(manager, lease)
+    active = override(root, READ_ONLY, "Changed private limit")
+    data = central_message(lease, READ_ONLY)
+    execution = data["target"]["execution_id"]
+    with pytest.raises(ValueError, match="invalid_central_request"):
+        admit(pack(data), execution, lease, manager.agents, manager=manager)
+    delegated.load(manager, active)
+    current = admit(pack(data), execution, lease, manager.agents, manager=manager)
+    assert current.instructions.text.count("Changed private limit") == 1
+    assert PRIVATE not in current.instructions.text
+    assert "Changed private limit" not in repr(current)
+    local_policy.check_current(manager, current.instructions)
+    with pytest.raises(ValueError, match="local_policy_unverified"):
+        local_policy.check_current(manager, replace(current.instructions, text="public only"))
+    replace(active, restrictions={READ_ONLY: "Changed during admission"}).write(root)
+    with pytest.raises(ValueError, match="local_policy_unverified"):
+        local_policy.check_current(manager, current.instructions)
+    with pytest.raises(ValueError, match="local_policy_unverified"):
+        local_policy.check_current(manager, replace(current.instructions, text="public only"))
+
+
+def test_conflicting_local_timeout_fails_closed(manager: Manager, lease: Lease) -> None:
+    root = install(manager, lease)
+    active = override(root, READ_ONLY, "Configured runner run_timeout: 99")
+    delegated.load(manager, active)
+    data = central_message(lease, READ_ONLY)
+    with pytest.raises(ValueError, match="invalid_central_request"):
+        admit(pack(data), data["target"]["execution_id"], lease, manager.agents, manager=manager)
+
+
+def test_progress_and_private_echo_never_persist(manager: Manager, lease: Lease) -> None:
+    install(manager, lease)
+    data = central_message(lease, READ_ONLY)
+    execution = data["target"]["execution_id"]
+    run = {"id": execution, "status": "running", "receipt": {}, "response": "", "events": []}
+    manager.runs[execution] = run
+    session = {"active_run": execution}
+    manager._emit(session, {"sessionUpdate": "tool_call", "title": PRIVATE})
+    raw = json.dumps({"outcome": "resolve", "message": PRIVATE})
+    for chunk in (raw[:40], raw[40:]):
+        manager._emit(
+            session,
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}},
+        )
+    assert run["response"] == "" and not run["events"] and manager.store.get(execution) is None
+    assert not local_policy.final_response(session["private_reply"], PRIVATE)
+    answer = {"outcome": "resolve", "message": "Public findings"}
+    assert (
+        json.loads(local_policy.final_response(PRIVATE + "\n" + json.dumps(answer), PRIVATE))
+        == answer
+    )
+
+
+async def test_configured_timer_survives_central_delivery(
+    network: httpx.AsyncClient, manager: Manager, lease: Lease
+) -> None:
+    install(manager, lease, timeout=0.05)
+    started = asyncio.Event()
+
+    class HangingSession:
+        def __init__(self, *args: object) -> None:
+            self.run_timeout: float | None = None
+
+        async def prompt(self, text: str) -> str:
+            assert self.run_timeout == 0.05
+            started.set()
+            await asyncio.sleep(5)
+            return "end_turn"
+
+        async def close(self) -> None:
+            pass
+
+    manager.session_factory = HangingSession
+    data = central_message(lease, READ_ONLY)
+    execution = data["target"]["execution_id"]
+    path = "/dispatch/v1/executions/" + execution
+    raw = pack(data)
+    reply = await network.put(path, headers=headers(lease, "PUT", path, raw=raw), content=raw)
+    assert reply.status_code == 202
+    await asyncio.wait_for(started.wait(), timeout=2)
+    if execution in manager.tasks:
+        await asyncio.wait_for(manager.tasks[execution], timeout=2)
+    stored = manager.store.get(execution)
+    assert stored["status"] == "failed" and stored["error"] == "run_timeout"
+    assert not manager.sessions and not manager.busy
+
+
+def test_new_wording_keeps_the_loaded_limits(manager: Manager, lease: Lease) -> None:
+    install(manager, lease, WORKSPACE)
+    data = central_message(lease, WORKSPACE)
+    previous = admit(
+        pack(data), data["target"]["execution_id"], lease, manager.agents, manager=manager
+    )
+    data["target"]["execution_id"] = str(uuid4())
+    text = "Compare the proposed edits before reporting."
+    data["policy"].update(text=text, version=2, sha256=digest(text.encode()))
+    current = admit(
+        pack(data), data["target"]["execution_id"], lease, manager.agents, manager=manager
+    )
+    assert (
+        previous.instructions.text.replace("Reviewed procedure β", text)
+        == current.instructions.text
+    )
+    assert current.instructions.text.count(PRIVATE) == 1
+    assert current.receipt["policy_version"] == 2 and previous.receipt["policy_version"] == 1

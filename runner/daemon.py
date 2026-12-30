@@ -113,20 +113,21 @@ def create_control_app(manager):
 
     def check_binding(request: web.Request, run: dict) -> None:
         lease = request.get(AUTHENTICATED)
-        if not admin_policy.private_run(run):
+        admin = admin_policy.private_run(run)
+        if not admin and "policy_binding" not in run:
             return
         receipt = run.get("receipt")
         meta = run.get("instructions")
         if (
             not isinstance(meta, dict)
-            or meta.get("profile") != admin_policy.ADMIN
+            or (meta.get("profile") == admin_policy.ADMIN) != admin
             or not isinstance(receipt, dict)
             or receipt.get("execution_id") != run["id"]
             or meta.get("sha256") != receipt.get("effective_policy_sha256")
             or (
                 lease
                 and admin_policy.binding(lease, run["agent_id"], receipt)
-                != run.get("admin_binding")
+                != run.get("admin_binding" if admin else "policy_binding")
             )
         ):
             raise RunnerError("execution_conflict", 409)
@@ -137,34 +138,30 @@ def create_control_app(manager):
             raise RunnerError("signed_dispatch_required", 403)
         raw = await request.read()
         execution_id = request.match_info["execution_id"]
-        # Exact admin replays recover the existing durable result even if local
-        # discovery has since changed. Never regenerate or relaunch the attempt.
+        # Recover the original receipt without reloading changed host policy.
         existing = manager.get_run_or_none(execution_id)
-        if existing and admin_policy.private_run(existing):
+        if existing and (admin_policy.private_run(existing) or "policy_binding" in existing):
             check_binding(request, existing)
             receipt = existing["receipt"]
-            if (
-                hashlib.sha256(raw).hexdigest() != receipt["request_sha256"]
-                or json.loads(raw)["admin_effective_sha256"] != receipt["effective_policy_sha256"]
+            if hashlib.sha256(raw).hexdigest() != receipt["request_sha256"] or (
+                admin_policy.private_run(existing)
+                and json.loads(raw)["admin_effective_sha256"] != receipt["effective_policy_sha256"]
             ):
                 raise RunnerError("execution_conflict", 409)
             return web.json_response(admin_policy.status_only(existing), status=202)
         await manager.refresh_async()
         if manager.lease != lease or not manager.lease.fresh(request):
             raise RunnerError("registration_changed", 503)
-        if any(admin_policy.FIELD in t for t in lease.targets.values()):
-            agents = manager.agents
-            admission = await asyncio.to_thread(
-                admit, raw, execution_id, lease, agents, manager=manager
-            )
-            if (
-                manager.lease != lease
-                or not manager.lease.fresh(request)
-                or manager.agents.get(admission.marker) != agents[admission.marker]
-            ):
-                raise RunnerError("registration_changed", 503)
-        else:
-            admission = admit(raw, execution_id, lease, manager.agents)
+        agents = manager.agents
+        admission = await asyncio.to_thread(
+            admit, raw, execution_id, lease, agents, manager=manager
+        )
+        if (
+            manager.lease != lease
+            or not manager.lease.fresh(request)
+            or manager.agents.get(admission.marker) != agents[admission.marker]
+        ):
+            raise RunnerError("registration_changed", 503)
         run = await manager.dispatch(
             execution_id, admission.marker, admission.prompt, admission=admission
         )

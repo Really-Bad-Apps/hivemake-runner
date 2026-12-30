@@ -268,7 +268,20 @@ Keep the local owner socket, agent.yaml and old profiles. Imported markers
 require signed snapshots even when approached through legacy session routes.
 Other markers retain local instructions. Central policy and shared text are
 applied once per execution. Local folders must already exist without aliases.
-No profile provides an OS sandbox.
+For signed read-only and workspace runs, the marker must name the approved
+profile. Admission requires a matching sealed generation, a simple grant for
+that profile and a verified active owner block. An active delegated block
+replaces its original. A missing, changing or unsupported grant stops launch.
+The runner appends only the private limits to the approved instructions and
+folder scope. They can restrict work further and conflicts require human
+review. The configured timeout notice is added once. The timer still applies.
+
+Protocol 1 receipts retain the public policy hash. They do not attest to the
+private block or prove that an imported folder list preserves local intent.
+Exact retries recover the existing execution under the same enrollment.
+Progress stays in memory. Only the final ticket result is forwarded, with
+literal echoes of private restriction lines withheld. A free-form message can
+still paraphrase sensitive information. No profile provides an OS sandbox.
 Tailscale encrypts inter-host traffic. Do not expose the listener publicly.
 
 ACP permission requests are automatically approved (`allow_once` preferred).

@@ -12,8 +12,9 @@ from runner.daemon import create_control_app
 from runner.manager import Manager
 from runner.registration import register_once
 from runner.store import Store
-from runner.updates.control import load_generation
+from runner.updates.control import load_generation, load_policy
 from tests.admin_fixture import RELEASE, fake_identity
+from tests.policy_fixture import override, prepare
 
 
 class RegistrationReply:
@@ -39,33 +40,35 @@ class RegistrationReply:
 
 async def main() -> None:
     runner_id = sys.stdin.readline().strip()
-    root = Path.cwd()
     fixture = Path(sys.argv[1])
-    commands = {
-        harness: (sys.executable, str(root / "tests/fake_agent.py"))
-        for harness in ("codex", "claude")
-    }
-    config = Config(
-        (fixture / "project",),
-        fixture / "local.sock",
-        fixture,
-        commands,
-        authenticated_dispatch=True,
-        hivemake_url="https://fixture.invalid",
-        listen_host="100.64.0.10",
-        startup_timeout=5,
-        run_timeout=15,
-    )
+    if len(sys.argv) > 2:
+        profile, mode = sys.argv[2:]
+        state = fixture / "state"
+        state.mkdir(mode=0o700)
+        commands = {
+            harness: (sys.executable, str(Path(__file__).with_name("fake_agent.py").resolve()))
+            for harness in ("codex", "claude")
+        }
+        config = Config(
+            (fixture / "project",),
+            fixture / "local.sock",
+            state,
+            commands,
+            startup_timeout=5,
+            run_timeout=15,
+        )
+        prepare(config, runner_id, profile)
+        if mode == "delegated":
+            override(fixture / "updates", profile)
     path = fixture / "updates/releases" / RELEASE / "runner.yaml"
-    if path.exists():
-        fake_identity()
-        config = Config.load(path)
+    fake_identity()
+    config = Config.load(path)
     store = Store(fixture / "runs.sqlite3")
     manager = Manager(config, store)
     manager.runner_id = runner_id
-    if path.exists():
-        manager.config_path = path
-        manager.generation = load_generation(path)
+    manager.config_path = path
+    manager.generation = load_generation(path)
+    load_policy(manager)
     for _ in range(2):
         status = await register_once(
             RegistrationReply(), config, manager, runner_id, "Fixture", "hm_owner_fixture"

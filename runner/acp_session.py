@@ -144,12 +144,11 @@ class ACPSession:
                 + self.instructions.text
                 + "\n\nThe next content block is the request to handle under these instructions."
             ))
-        if (
-            self.first_prompt
-            and self.unattended
-            and (not central or self.instructions.profile == "ticket-admin")
-        ):
-            lifecycle = UNATTENDED_TURN_INSTRUCTIONS
+        if self.first_prompt and self.unattended:
+            # Non-admin central instructions already carry the approved lifecycle.
+            lifecycle = ""
+            if not central or self.instructions.profile == "ticket-admin":
+                lifecycle = UNATTENDED_TURN_INSTRUCTIONS
             if self.run_timeout is not None:
                 lifecycle += (
                     f"Configured runner run_timeout: {self.run_timeout:g} seconds. "
@@ -158,7 +157,8 @@ class ACPSession:
                     "session budget with a safety margin. Include this cap in any "
                     "duration-related rejection or handoff to the requester.\n"
                 )
-            blocks.insert(0, text_block(lifecycle))
+            if lifecycle:
+                blocks.insert(0, text_block(lifecycle))
         result = await self.connection.prompt(session_id=self.session_id, prompt=blocks)
         self.first_prompt = False
         return result.stop_reason

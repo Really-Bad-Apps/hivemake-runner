@@ -73,6 +73,7 @@ class Instructions:
     text: str = field(repr=False)
     sha256: str
     central: bool = False
+    private_limits: str = field(default="", repr=False)
 
     def metadata(self, harness):
         return {

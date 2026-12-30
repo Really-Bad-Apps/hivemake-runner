@@ -73,6 +73,15 @@ class Echo(Agent):
                     assert content.count("record the initial health") == 1
             with (self.cwd / "calls.jsonl").open("a") as handle:
                 handle.write(json.dumps(capture) + "\n")
+            if not capture.get("admin"):
+                # Mirror the synthetic context in progress. Only the final answer may leave.
+                await self.conn.session_update(
+                    session_id=session_id,
+                    update=AgentMessageChunk(
+                        sessionUpdate="agent_message_chunk",
+                        content=TextContentBlock(type="text", text=content + "\n"),
+                    ),
+                )
             text = '{"outcome":"resolve","message":"Simulated result."}'
             if capture.get("admin"):
                 text = '{"outcome":"resolve","message":"PRIVATE_FIXTURE_LIMIT privateapp reservedproxy"}'

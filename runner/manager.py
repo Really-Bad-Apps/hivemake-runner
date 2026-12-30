@@ -10,7 +10,7 @@ import time
 from contextlib import suppress
 from uuid import UUID, uuid4
 
-from . import admin_policy, upgrade_control
+from . import admin_policy, local_policy, upgrade_control
 from .acp_session import ACPSession
 from .central import Admission, matches
 from .delivery_journal import recover_retired_deliveries
@@ -228,8 +228,8 @@ class Manager:
         }
         if s["receipt"]:
             run["receipt"] = s["receipt"]
-            if admin_policy.private_run(run):
-                run["admin_binding"] = admin_policy.binding(self.lease, agent.id, run["receipt"])
+            key = "admin_binding" if admin_policy.private_run(run) else "policy_binding"
+            run[key] = admin_policy.binding(self.lease, agent.id, run["receipt"])
         try:
             self.store.save(run)
         except sqlite3.Error:
@@ -263,6 +263,8 @@ class Manager:
             admin_policy.check_current(
                 self, self.lease.targets[agent_id][admin_policy.FIELD], admission.instructions
             )
+        elif admission:
+            local_policy.check_current(self, admission.instructions)
         session = self.new_session(agent_id, admission=admission)
         self.sessions[session["id"]]["auto_close"] = True
         try:
@@ -283,7 +285,7 @@ class Manager:
         run = self.runs.get(session["active_run"])
         if run is None:
             return
-        if admin_policy.private_run(run):
+        if "receipt" in run or admin_policy.private_run(run):
             # Never persist private progress or return partial output through cancel/status.
             content = event.get("content", {})
             if (
@@ -355,6 +357,16 @@ class Manager:
                         else "needs_human"
                     )
             else:
+                if "receipt" in run:
+                    if (
+                        reason == "end_turn"
+                        and run["status"] != "cancelling"
+                        and not run["response_truncated"]
+                    ):
+                        run["response"] = local_policy.final_response(
+                            session.pop("private_reply", ""), session["instructions"].private_limits
+                        )
+                    reason = reason if reason in ("end_turn", "cancelled") else "other"
                 run["stop_reason"] = reason
             run["status"] = (
                 "cancelled"

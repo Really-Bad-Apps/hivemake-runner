@@ -2,12 +2,9 @@
 
 import json
 import os
-from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
-from .compose_scope import CAPABILITY, DECLARATION, OWNED, read_owned
-from .config import Config
+from .compose_scope import DECLARATION, OWNED
 from .dispatch_auth import Lease
 from .instructions import (
     MAX_INSTRUCTION_BYTES,
@@ -16,10 +13,9 @@ from .instructions import (
     PolicyText,
     load_instructions,
 )
+from .local_policy import installed, private_owner
 from .updates import delegated
-from .updates.bundle import validate_owner
-from .updates.integrity import generation_path, verify_generation
-from .updates.models import Enrollment, canonical, digest, unique_fields
+from .updates.models import canonical, digest, unique_fields
 from .updates.policies import render_profile
 from .updates.state import blocked, current
 
@@ -55,7 +51,7 @@ def binding(lease: Lease, marker: str, receipt: dict) -> str:
 
 def status_only(run: dict) -> dict:
     if not private_run(run):
-        return run
+        return {k: v for k, v in run.items() if k != "policy_binding"}
     return {
         k: run[k]
         for k in (
@@ -86,11 +82,6 @@ def outcome(text: str) -> str:
     except (ValueError, RecursionError):
         pass
     return "needs_human"
-
-
-def private_owner(root: Path) -> Enrollment:
-    data = read_owned(root / "enrollment.json", private=True)
-    return Enrollment.parse(json.loads(data.decode(), object_pairs_hook=unique_fields))
 
 
 OPERATIONS = "## Owner-approved operating procedure\n\n"
@@ -132,49 +123,6 @@ def compose(local: Instructions, procedure: str) -> Instructions:
     if len(raw) > MAX_INSTRUCTION_BYTES:
         raise ValueError("admin_instructions_too_large")
     return Instructions(ADMIN, text, digest(raw), central=True)
-
-
-def installed(manager: Any, root: Path) -> str:
-    owner = private_owner(root)
-    validate_owner(owner)
-    release = generation_path(root, current(root))
-    config = manager.config
-    if (
-        owner.runner_id != manager.runner_id
-        or owner.root != str(root)
-        or owner.uid != os.geteuid()
-        or owner.state != str(config.state_dir)
-        or owner.socket != str(config.socket)
-        or manager.config_path != release / "runner.yaml"
-        or config.self_upgrade
-        or not config.authenticated_dispatch
-    ):
-        raise ValueError
-    generation = verify_generation(release, owner)
-    if generation != manager.generation:
-        raise ValueError
-    sealed = json.loads(
-        (release / "policies/ticket-admin.json").read_bytes().decode(),
-        object_pairs_hook=unique_fields,
-    )
-    active = delegated.read(root)
-    loaded = Config.load(manager.config_path)
-    if active:
-        if active.previous is not None or owner.supervisor != "systemd":
-            raise ValueError
-        owner = active.owner(owner)
-        loaded = replace(loaded, instruction_profiles=config.instruction_profiles)
-    if loaded != config:
-        raise ValueError
-    grant = owner.profiles[ADMIN]
-    if CAPABILITY not in grant.capabilities or ADMIN not in grant.capabilities:
-        raise ValueError
-    # Optional capabilities cannot be supplied by the central document.
-    text = render_profile(sealed, grant)
-    hashes = manager.policy_hashes if active else generation["policy_hashes"]
-    if hashes[ADMIN] != digest(text.encode()):
-        raise ValueError
-    return text
 
 
 def check_current(manager: Any, scope: str, effective: Instructions) -> None:
@@ -224,7 +172,7 @@ def resolve(manager: Any, data: dict) -> Instructions:
             or data["instructions"]["text"] != UNATTENDED_TURN_INSTRUCTIONS
         ):
             raise ValueError
-        text = installed(manager, root)
+        text = installed(manager, root, ADMIN).text
         local = load_instructions(ADMIN, {ADMIN: PolicyText(text)})
         effective = compose(local, procedure)
         if effective.sha256 == data["policy"]["sha256"] or blocked(root):
