@@ -17,7 +17,7 @@ PRIVATE = "Synthetic owner boundary α"
 RELEASE = "c" * 64
 
 
-def prepare(config: Config, runner_id: str, profile: str) -> Path:
+def prepare(config: Config, runner_id: str, profile: str, *, assignments: bool = False) -> Path:
     project = config.roots[0]
     state = config.state_dir
     (state / "identity.json").write_text(json.dumps({"id": runner_id}))
@@ -30,6 +30,11 @@ def prepare(config: Config, runner_id: str, profile: str) -> Path:
         "required": [profile],
         "sections": [{"requires": [profile], "text": "LOCAL_TEMPLATE_ONLY"}],
     }
+    restriction = PRIVATE
+    if assignments:
+        template = Path(__file__).resolve().parents[1] / "policies" / (profile + ".json")
+        document = json.loads(template.read_bytes())
+        restriction += ". Preserve only the individual fixture file exception."
     (release / "policies" / (profile + ".json")).write_text(json.dumps(document))
     settings = dict(
         roots=[str(project)],
@@ -60,7 +65,7 @@ def prepare(config: Config, runner_id: str, profile: str) -> Path:
         "https://fixture.invalid/feed",
         "stable",
         {"fixture": "unused"},
-        {profile: ProfileGrant([profile], {}, PRIVATE)},
+        {profile: ProfileGrant([profile], {}, restriction)},
         str(Path(sys.executable).resolve()),
         "/usr/bin/uv",
         "/usr/bin/node",

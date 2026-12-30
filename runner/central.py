@@ -93,6 +93,47 @@ def preview_admin(raw: bytes, target: dict, manager: Any) -> str:
         raise ValueError("invalid_admin_preview") from None
 
 
+def _assignment_text(data: dict, limits: str) -> str:
+    if "assignment_instructions" not in data:
+        return ""
+    extra = data["assignment_instructions"]
+    if (
+        not isinstance(extra, dict)
+        or set(extra) != {"id", "agent_id", "version", "text", "sha256"}
+        or str(UUID(extra["id"])) != extra["id"]
+        or extra["agent_id"] != data["agent_id"]
+    ):
+        raise ValueError("invalid_assignment")
+    _document(extra)
+    text = extra["text"]
+    # Never silently rewrite an approved document or a private restriction.
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # Compare whole clauses only. A shared word is not a repeated instruction.
+    existing = {
+        line.strip()
+        for layer in (data["policy"]["text"], data["instructions"]["text"], limits)
+        for line in layer.splitlines()
+    }
+    if (
+        len(set(lines)) != len(lines)
+        or not existing.isdisjoint(lines)
+        or any(
+            marker in text
+            for marker in (
+                "Owner restrictions (remain binding):",
+                "Configured runner run_timeout:",
+                "Scope is the current project plus only these extra folders",
+                "Unattended execution lifecycle:",
+            )
+        )
+    ):
+        raise ValueError("conflicting_assignment")
+    return (
+        "\n\nAssignment instructions for this ticket only. Do not work other tickets or "
+        "expand the profile, folder permissions or local authority.\n" + text
+    )
+
+
 def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
     policy, rules, folders = data["policy"], data["instructions"], data["allowed_folders"]
     _documents(policy, rules)
@@ -108,6 +149,8 @@ def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
     ):
         raise ValueError("invalid_folders")
     if admin:
+        if "assignment_instructions" in data:
+            raise ValueError("invalid_assignment")
         instructions = admin_policy.resolve(manager, data)
         if data["admin_effective_sha256"] != instructions.sha256:
             raise ValueError("admin_preview_changed")
@@ -123,6 +166,7 @@ def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
         rules["text"]
         + "\n\n"
         + policy["text"]
+        + _assignment_text(data, limits)
         + "\n\nScope is the current project plus only these extra folders (JSON): "
         + json.dumps(folders, ensure_ascii=False)
         + ". Folders grant no additional operations. Credentials, keys and protected files remain off limits."
@@ -150,6 +194,7 @@ def _admit(
             "policy",
             "instructions",
             "allowed_folders",
+            *(["assignment_instructions"] if "assignment_instructions" in data else []),
             *(["admin_effective_sha256"] if admin_policy.FIELD in data["target"] else []),
         }
         or json.dumps(
@@ -208,6 +253,9 @@ def _admit(
         "instructions_sha256": rules["sha256"],
         "effective_policy_sha256": instructions.sha256,
     }
+    if "assignment_instructions" in data:
+        extra = data["assignment_instructions"]
+        receipt.update(assignment_version=extra["version"], assignment_sha256=extra["sha256"])
     return Admission(marker, prompt, instructions, receipt)
 
 

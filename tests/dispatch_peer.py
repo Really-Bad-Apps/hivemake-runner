@@ -55,9 +55,9 @@ async def main() -> None:
             state,
             commands,
             startup_timeout=5,
-            run_timeout=15,
+            run_timeout=1800 if mode == "assignments" else 15,
         )
-        prepare(config, runner_id, profile)
+        prepare(config, runner_id, profile, assignments=mode == "assignments")
         if mode == "delegated":
             override(fixture / "updates", profile)
     path = fixture / "updates/releases" / RELEASE / "runner.yaml"

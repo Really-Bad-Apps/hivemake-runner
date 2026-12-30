@@ -664,3 +664,55 @@ def test_new_wording_keeps_the_loaded_limits(manager: Manager, lease: Lease) -> 
     )
     assert current.instructions.text.count(PRIVATE) == 1
     assert current.receipt["policy_version"] == 2 and previous.receipt["policy_version"] == 1
+
+
+def test_assignment_document_bound_and_private(manager: Manager, lease: Lease) -> None:
+    install(manager, lease)
+    data = central_message(lease, READ_ONLY)
+    execution = data["target"]["execution_id"]
+    text = "Inspect public files only. α"
+    document = {
+        "id": str(uuid4()),
+        "agent_id": data["agent_id"],
+        "version": 2,
+        "text": text,
+        "sha256": digest(text.encode()),
+    }
+    data["assignment_instructions"] = document
+    result = admit(pack(data), execution, lease, manager.agents, manager=manager)
+    assert result.instructions.text.count(text) == 1
+    assert result.receipt["assignment_sha256"] == document["sha256"]
+    assert result.receipt["assignment_version"] == 2
+    # A heading shared with part of a restriction must not block delivery.
+    with_heading = "Synthetic\n" + text
+    data["assignment_instructions"] = document | {
+        "text": with_heading,
+        "sha256": digest(with_heading.encode()),
+    }
+    assert (
+        with_heading
+        in admit(pack(data), execution, lease, manager.agents, manager=manager).instructions.text
+    )
+    for invalid in (
+        None,
+        document | {"id": "bad"},
+        document | {"version": True},
+        document | {"agent_id": str(uuid4())},
+        document | {"text": "modified"},
+        document | {"unexpected": True},
+    ):
+        data["assignment_instructions"] = invalid
+        with pytest.raises(ValueError, match="invalid_central_request"):
+            admit(pack(data), execution, lease, manager.agents, manager=manager)
+    for duplicate in (
+        PRIVATE,
+        text + "\n" + text,
+        data["policy"]["text"],
+        data["instructions"]["text"],
+    ):
+        data["assignment_instructions"] = document | {
+            "text": duplicate,
+            "sha256": digest(duplicate.encode()),
+        }
+        with pytest.raises(ValueError, match="invalid_central_request"):
+            admit(pack(data), execution, lease, manager.agents, manager=manager)
