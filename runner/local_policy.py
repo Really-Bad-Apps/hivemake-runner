@@ -6,14 +6,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .compose_scope import CAPABILITY, read_owned
+from .compose_scope import CAPABILITY, read_owned, verify_fixed
 from .config import Config
 from .instructions import Instructions, PolicyText, load_instructions
 from .updates import delegated
 from .updates.bundle import validate_owner
 from .updates.integrity import generation_path, verify_generation
-from .updates.models import Enrollment, digest, unique_fields
-from .updates.policies import render_profile
+from .updates.models import Enrollment, ProfileGrant, digest, unique_fields
+from .updates.policies import MARKER, render_profile
 from .updates.state import blocked, current
 
 
@@ -26,6 +26,21 @@ class Installed:
 def private_owner(root: Path) -> Enrollment:
     data = read_owned(root / "enrollment.json", private=True)
     return Enrollment.parse(json.loads(data.decode(), object_pairs_hook=unique_fields))
+
+
+def verify_fixed_grant(sealed: dict, grant: ProfileGrant, text: str) -> None:
+    # Never drop extra owner fields when the Compose-only section is inactive.
+    if grant.capabilities != ["ticket-admin"] or grant.resources:
+        raise ValueError
+    fields = {
+        key
+        for section in sealed["sections"]
+        if set(section["requires"]) <= set(grant.capabilities)
+        for key in MARKER.findall(section["text"])
+    }
+    if fields != grant.values.keys():
+        raise ValueError
+    verify_fixed(text, grant.values)
 
 
 def installed(manager: Any, root: Path, name: str) -> Installed:
@@ -51,6 +66,7 @@ def installed(manager: Any, root: Path, name: str) -> Installed:
         (release / f"policies/{name}.json").read_bytes().decode(),
         object_pairs_hook=unique_fields,
     )
+    base = owner.profiles[name]
     active = delegated.read(root)
     loaded = Config.load(manager.config_path)
     if active:
@@ -61,14 +77,22 @@ def installed(manager: Any, root: Path, name: str) -> Installed:
     if loaded != config:
         raise ValueError
     grant = owner.profiles[name]
+    text = render_profile(sealed, grant)
     if name == "ticket-admin":
-        if CAPABILITY not in grant.capabilities or name not in grant.capabilities:
+        if name not in grant.capabilities:
             raise ValueError
+        if CAPABILITY not in grant.capabilities:
+            verify_fixed_grant(sealed, grant, text)
+            # A delegated appendix may differ, but cannot mask a conflicting base.
+            if (
+                active
+                and digest(render_profile(sealed, base).encode())
+                != generation["policy_hashes"][name]
+            ):
+                raise ValueError
     elif grant.capabilities != [name] or grant.values or grant.resources:
         # No lossless non-admin mapping for extra or substituted local grants.
         raise ValueError
-    # Optional capabilities cannot be supplied by the central document.
-    text = render_profile(sealed, grant)
     hashes = manager.policy_hashes if active else generation["policy_hashes"]
     if hashes[name] != digest(text.encode()):
         raise ValueError

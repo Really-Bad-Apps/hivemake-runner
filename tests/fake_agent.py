@@ -53,17 +53,26 @@ class Echo(Agent):
             if "PRIVATE_FIXTURE_LIMIT" in content:
                 assert content.count("PRIVATE_FIXTURE_LIMIT") == 1
                 assert content.count("Unattended execution lifecycle:") == 1
-                assert (
-                    "- Owned services eligible for ticket-requested deployment: privateapp"
-                    in content.splitlines()
-                )
+                owned = "- Owned services eligible for ticket-requested deployment: "
+                assert content.count(owned) == 1
+                if "fixedworker" in content:
+                    assert owned + "privateapp, fixedworker" in content.splitlines()
+                    assert "- Compose-derived reserved services" not in content
+                    assert "changedservice" not in content
+                    assert content.count("reservedproxy") == 1
+                    assert (
+                        "PRIVATE_FIXTURE_LIMIT exclude reservedproxy" in content
+                        or "PRIVATE_FIXTURE_LIMIT delegated exclusion reservedproxy" in content
+                    )
+                else:
+                    assert owned + "privateapp" in content.splitlines()
+                    assert (
+                        "- Compose-derived reserved services (v1): reservedproxy"
+                        in content.splitlines()
+                    )
                 capture = {"admin": True, "secret_env": capture["secret_env"]}
                 assert content.count("## Owner-approved operating procedure") == 1
                 assert content.count("## Binding local policy") == 1
-                assert (
-                    "- Compose-derived reserved services (v1): reservedproxy"
-                    in content.splitlines()
-                )
                 if "Compare two health samples" in content:
                     assert content.count("Compare two health samples") == 1
                     assert "record the initial health" not in content

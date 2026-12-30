@@ -15,6 +15,7 @@ DECLARATION = "- Compose-derived reserved services"
 RESERVED = DECLARATION + " (v1): "
 OWNED = "- Owned services eligible for ticket-requested deployment: "
 SERVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+PROJECT = re.compile(r"[a-z0-9][a-z0-9_-]*")
 MAX_COMPOSE_BYTES = 1024 * 1024
 
 
@@ -33,6 +34,61 @@ def service_name(name: str) -> bool:
     return bool(SERVICE.fullmatch(name)) and name.upper() != "NONE"
 
 
+def check_identity(text: str) -> None:
+    if (
+        field(text, "- Host: ") != socket.gethostname()
+        or field(text, "- Execution OS user: ") != pwd.getpwuid(os.geteuid()).pw_name
+    ):
+        raise ScopeError
+
+
+def project_file(declaration: str) -> tuple[Path, str]:
+    """Validate the declaration without reading a host file."""
+    file, _, project = declaration.partition(" ")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", file) or not PROJECT.fullmatch(project):
+        raise ScopeError
+    path = Path(file)
+    if str(path) != file or path.anchor != "/" or ".." in path.parts:
+        raise ScopeError
+    return path, project
+
+
+def verify_fixed(text: str, values: dict[str, str]) -> None:
+    """Require affirmative owner evidence without ever consulting a Compose file."""
+    check_identity(text)
+    if (
+        DECLARATION in text
+        or "HOST_RESERVED_SERVICES" in values
+        or text.count("## Installed host scope") != 1
+        or text.count("Owner restrictions (remain binding):") != 1
+    ):
+        raise ScopeError
+    scope = text.partition("## Installed host scope\n\n")[2].partition("\n\n")[0]
+    for label, key in (
+        ("- Host: ", "HOSTNAME"),
+        ("- Execution OS user: ", "OS_USER"),
+        ("- Compose file and project: ", "COMPOSE_PROJECT"),
+        (OWNED, "OWNED_SERVICES"),
+    ):
+        value = values[key]
+        if (
+            not value.strip()
+            or value.strip().upper() == "NONE"
+            or text.count(label) != 1
+            or field(text, label) != value
+            or field(scope, label) != value
+        ):
+            raise ScopeError
+    project = values["COMPOSE_PROJECT"]
+    if not PROJECT.fullmatch(project):
+        _, project = project_file(project)
+        if project.upper() == "NONE":
+            raise ScopeError
+    names = [name.strip(" ") for name in values["OWNED_SERVICES"].split(",")]
+    if not all(map(service_name, names)) or len(names) != len(set(names)):
+        raise ScopeError
+
+
 @dataclass(frozen=True)
 class ComposeScope:
     file: Path
@@ -43,27 +99,22 @@ class ComposeScope:
     def parse(cls, text: str) -> "ComposeScope | None":
         if DECLARATION not in text:
             return None
+        check_identity(text)
         declaration = field(text, "- Compose file and project: ")
-        match = re.fullmatch(r"(/[A-Za-z0-9_./-]+) ([a-z0-9][a-z0-9_-]*)", declaration)
+        path, project = project_file(declaration)
         if (
-            not match
-            or text.count(DECLARATION) != 1
+            text.count(DECLARATION) != 1
             or text.count(OWNED) != 1
             or field(text, OWNED) != "NONE"
-            or field(text, "- Host: ") != socket.gethostname()
-            or field(text, "- Execution OS user: ") != pwd.getpwuid(os.geteuid()).pw_name
             or "{{" in text
             or "}}" in text
         ):
-            raise ScopeError
-        path = Path(match[1])
-        if str(path) != match[1] or path.anchor != "/" or ".." in path.parts:
             raise ScopeError
         value = field(text, RESERVED)
         reserved = [] if value == "[]" else value.split(",")
         if not all(map(service_name, reserved)) or len(reserved) != len(set(reserved)):
             raise ScopeError
-        return cls(path, match[2], frozenset(reserved))
+        return cls(path, project, frozenset(reserved))
 
     def services(self) -> list[str]:
         document = yaml.compose(read_owned(self.file), Loader=yaml.SafeLoader)

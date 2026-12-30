@@ -1,10 +1,10 @@
-"""Local-only equivalence check for a reviewed, Compose-derived admin target."""
+"""Local-only equivalence check for a reviewed fixed or Compose-derived admin target."""
 
 import json
 import os
 from typing import Any
 
-from .compose_scope import DECLARATION, OWNED
+from .compose_scope import CAPABILITY, DECLARATION, OWNED, verify_fixed
 from .dispatch_auth import Lease
 from .instructions import (
     MAX_INSTRUCTION_BYTES,
@@ -15,7 +15,7 @@ from .instructions import (
 )
 from .local_policy import installed, private_owner
 from .updates import delegated
-from .updates.models import canonical, digest, unique_fields
+from .updates.models import HEX, canonical, digest, unique_fields
 from .updates.policies import render_profile
 from .updates.state import blocked, current
 
@@ -144,6 +144,20 @@ def check_current(manager: Any, scope: str, effective: Instructions) -> None:
             or digest(effective.text.encode()) != effective.sha256
         ):
             raise ValueError
+        if CAPABILITY not in owner.profiles[ADMIN].capabilities:
+            verify_fixed(legacy.text, owner.profiles[ADMIN].values)
+            hashes = manager.policy_hashes if active else manager.generation["policy_hashes"]
+            if hashes[ADMIN] != scope:
+                raise ValueError
+            if active and active.activation is not None:
+                receipt = active.activation
+                recorded = receipt["hashes"][ADMIN]
+                if (
+                    not HEX.fullmatch(receipt["release"])
+                    or not HEX.fullmatch(recorded)
+                    or (receipt["release"] == manager.generation["release"] and recorded != scope)
+                ):
+                    raise ValueError
         if active:
             template = manager.config_path.parent / "policies/ticket-admin.json"
             grant = active.owner(owner).profiles[ADMIN]

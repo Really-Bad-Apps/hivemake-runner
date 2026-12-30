@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,7 +11,8 @@ from unittest.mock import Mock
 from runner import compose_scope
 from runner.admin_policy import ADMIN
 from runner.admin_policy import compose as compose_admin
-from runner.instructions import UNATTENDED_TURN_INSTRUCTIONS, load_instructions
+from runner.instructions import UNATTENDED_TURN_INSTRUCTIONS, PolicyText, load_instructions
+from runner.updates import delegated
 from runner.updates.integrity import seal
 from runner.updates.models import Enrollment, ProfileGrant, digest
 from runner.updates.policies import MARKER, render
@@ -29,7 +31,23 @@ def fake_identity() -> None:
     )
 
 
-def prepare(fixture: Path, runner_id: str) -> dict:
+def grant_for(compose: Path, mode: str) -> ProfileGrant:
+    values = dict.fromkeys(MARKER.findall(TEMPLATE), "NONE")
+    values.update(
+        HOSTNAME="synthetic-host",
+        OS_USER="fixture",
+        COMPOSE_PROJECT=f"{compose} synthetic",
+    )
+    if mode == "compose":
+        values["HOST_RESERVED_SERVICES"] = "reservedproxy"
+        return ProfileGrant([ADMIN, "compose-derived"], values, PRIVATE)
+    assert mode in ("fixed", "delegated")
+    del values["HOST_RESERVED_SERVICES"]
+    values["OWNED_SERVICES"] = "privateapp, fixedworker"
+    return ProfileGrant([ADMIN], values, PRIVATE + " exclude reservedproxy")
+
+
+def prepare(fixture: Path, runner_id: str, mode: str = "compose") -> dict:
     state = fixture / "state"
     state.mkdir()
     (state / "identity.json").write_text(json.dumps({"id": runner_id}))
@@ -62,14 +80,7 @@ def prepare(fixture: Path, runner_id: str) -> dict:
     path = fixture / "owner.yaml"
     path.write_text(json.dumps(config))
     (release / "runner.yaml").write_bytes(path.read_bytes())
-    values = dict.fromkeys(MARKER.findall(TEMPLATE), "NONE")
-    values.update(
-        HOSTNAME="synthetic-host",
-        OS_USER="fixture",
-        COMPOSE_PROJECT=f"{compose} synthetic",
-        HOST_RESERVED_SERVICES="reservedproxy",
-    )
-    grant = ProfileGrant([ADMIN, "compose-derived"], values, PRIVATE)
+    grant = grant_for(compose, mode)
     owner = Enrollment(
         runner_id,
         str(root),
@@ -92,6 +103,7 @@ def prepare(fixture: Path, runner_id: str) -> dict:
     hashes = render(release, owner)
     metadata = dict(
         release=RELEASE,
+        state_format=1,
         authority=owner.authority_hash(),
         policy_hashes=hashes,
         seal_sha256=seal(release),
@@ -99,6 +111,16 @@ def prepare(fixture: Path, runner_id: str) -> dict:
     )
     (release / "generation.json").write_text(json.dumps(metadata))
     switch(root, RELEASE)
+    if mode == "delegated":
+        active = replace(
+            delegated.initial(owner),
+            restrictions={ADMIN: PRIVATE + " delegated exclusion reservedproxy"},
+        )
+        active.write(root)
+        marker = root / delegated.BOUND
+        marker.write_text(owner.authority_hash())
+        marker.chmod(0o600)
+        profile = PolicyText(active.render(owner, release)[ADMIN])
     legacy = load_instructions(ADMIN, {ADMIN: profile})
     return {
         "procedure": PROCEDURE,
@@ -110,4 +132,4 @@ def prepare(fixture: Path, runner_id: str) -> dict:
 
 if __name__ == "__main__":
     fake_identity()
-    print(json.dumps(prepare(Path(sys.argv[1]), sys.argv[2])))
+    print(json.dumps(prepare(Path(sys.argv[1]), *sys.argv[2:])))

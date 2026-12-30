@@ -306,9 +306,25 @@ new attempt uses the approved procedure. Rollback creates another central
 revision. Neither operation writes a host policy file.
 
 The runner verifies both documents and renders the sealed local profile using
-installed grants, host and account checks, current private restrictions and
-live Compose ownership minus reservations. The enrollment scope hash covers
-this exact local text. Only the local profile supplies configuration. Central
+installed grants, host and account checks and current private restrictions.
+A Compose-derived grant still requires live discovery minus reservations.
+A fixed grant instead requires the sole capability `ticket-admin`, a named
+project (a Compose project name optionally preceded by a canonical absolute
+file path) and an explicit list of unique, comma-separated service keys in
+`OWNED_SERVICES`. Each key uses the Compose service-name syntax. The runner
+preserves the list verbatim and never reads Compose membership for this grant.
+Missing or malformed evidence, `NONE`, wildcards, unused grant fields,
+resource grants and mixed reservation declarations defer central delivery.
+Existing local sessions keep the established local rules.
+
+The enrollment scope hash covers the exact effective local text, including
+any active delegated restriction. Review the actual list and exclusions
+locally before confirming it. A matching public hash cannot replace this
+review. Conflicting base, loaded, current activation or reviewed hashes block
+new work. A historical activation on another release is not a current receipt.
+Keep disputed imports deferred until the owner reconciles the evidence.
+
+Only the local profile supplies configuration. Central
 prose never goes through grant substitution or service discovery. The runner
 places the procedure verbatim before a fixed precedence statement and the
 binding local profile. It rejects reserved delimiters, scope declarations and
@@ -318,8 +334,8 @@ lifecycle must still match the installed unattended instructions.
 The owner reviews the meaning of the procedure. The runner cannot detect
 contradictory prose or enforce an OS sandbox. Local limits remain binding and
 conflicts require human handling. Changed service access, local policy or private
-restrictions require separate scope review. Static scopes and extra folders
-remain unsupported. A signed preview returns only the effective text hash.
+restrictions require separate scope review. Extra folders remain unsupported.
+A signed preview returns only the effective text hash.
 The runner recomputes it and checks the pinned value before launch.
 
 At admission the runner freezes that text for the session. It persists the
