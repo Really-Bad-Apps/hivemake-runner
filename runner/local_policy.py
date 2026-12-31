@@ -134,6 +134,15 @@ def check_current(manager: Any, effective: Instructions) -> None:
             owner = active.owner(owner)
         hashes = manager.policy_hashes if active else manager.generation["policy_hashes"]
         loaded = load_instructions(name, manager.config.instruction_profiles)
+        # HM_ROLLOUT_ONLY — TEMPORARY. The installed profile has its own
+        # restriction formatting. Compare the entire profile before reservation.
+        if not effective.central:
+            if (
+                loaded.sha256 != hashes[name]
+                or effective != replace(loaded, private_limits=owner.profiles[name].restrictions)
+            ):
+                raise ValueError
+            return
         if (
             loaded.sha256 != hashes[name]
             or effective.private_limits != owner.profiles[name].restrictions

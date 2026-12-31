@@ -262,8 +262,12 @@ class Manager:
                 raise RunnerError("execution_conflict", 409)
             return existing
         if admission and admission.instructions.profile == admin_policy.ADMIN:
+            effective = admission.instructions
+            # HM_ROLLOUT_ONLY — TEMPORARY. Keep the full seal scan off the event loop.
+            if not effective.central:
+                effective = admin_policy.compose(effective, "")
             admin_policy.check_current(
-                self, self.lease.targets[agent_id][admin_policy.FIELD], admission.instructions
+                self, self.lease.targets[agent_id][admin_policy.FIELD], effective
             )
         elif admission:
             local_policy.check_current(self, admission.instructions)

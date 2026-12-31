@@ -18,7 +18,11 @@ from pathlib import Path
 from aiohttp import web
 from byteforge_loki_logging import flush_logging
 
-from . import admin_policy, upgrade_control
+from . import (
+    admin_policy,
+    rollout_only,  # HM_ROLLOUT_ONLY — TEMPORARY. Remove after central rollout (Jason, 2026-12-31).
+    upgrade_control,
+)
 from .build_info import capture_running_build
 from .central import admit, preview_admin
 from .config import Config
@@ -145,7 +149,9 @@ def create_control_app(manager):
             receipt = existing["receipt"]
             if hashlib.sha256(raw).hexdigest() != receipt["request_sha256"] or (
                 admin_policy.private_run(existing)
-                and json.loads(raw)["admin_effective_sha256"] != receipt["effective_policy_sha256"]
+                # HM_ROLLOUT_ONLY — TEMPORARY. Match the signed local digest on replay.
+                and (json.loads(raw).get("rollout_local_sha256") or json.loads(raw)["admin_effective_sha256"])
+                != receipt["effective_policy_sha256"]
             ):
                 raise RunnerError("execution_conflict", 409)
             return web.json_response(admin_policy.status_only(existing), status=202)
@@ -237,6 +243,8 @@ def create_control_app(manager):
 
     app.add_routes(
         [
+            # HM_ROLLOUT_ONLY — TEMPORARY. Remove after central rollout (Jason, 2026-12-31).
+            web.get("/dispatch/v1/rollout-local/{marker}", rollout_only.inspect_local),
             web.get("/health", health),
             web.get("/dispatch/v1/capability", capability),
             web.get("/dispatch/v1/capability/admin", capability),

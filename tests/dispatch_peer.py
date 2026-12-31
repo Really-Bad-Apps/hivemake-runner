@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from runner.build_info import RunningBuild  # HM_ROLLOUT_ONLY
 from runner.config import Config
 from runner.daemon import create_control_app
 from runner.manager import Manager
@@ -65,6 +66,11 @@ async def main() -> None:
     config = Config.load(path)
     store = Store(fixture / "runs.sqlite3")
     manager = Manager(config, store)
+    # HM_ROLLOUT_ONLY — TEMPORARY. Synthetic version only.
+    if (fixture / "rollout-build").exists():
+        manager.running_build = RunningBuild(
+            "a" * 40, "b" * 64, int((fixture / "rollout-build").read_text()), "linux", "stable"
+        )
     manager.runner_id = runner_id
     manager.config_path = path
     manager.generation = load_generation(path)

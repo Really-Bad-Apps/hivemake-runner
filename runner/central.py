@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from . import admin_policy, local_policy
+from . import (
+    admin_policy,
+    local_policy,
+    rollout_only,  # HM_ROLLOUT_ONLY — TEMPORARY. Remove after central rollout (Jason, 2026-12-31).
+)
 from .discovery import Agent
 from .dispatch_auth import Lease
 from .instructions import Instructions
@@ -201,6 +205,8 @@ def _admit(
             "policy",
             "instructions",
             "allowed_folders",
+            # HM_ROLLOUT_ONLY — TEMPORARY. Remove after central rollout (Jason, 2026-12-31).
+            *(["rollout_local_sha256"] if "rollout_local_sha256" in data else []),
             *(["assignment_instructions"] if "assignment_instructions" in data else []),
             *(["admin_effective_sha256"] if admin_policy.FIELD in data["target"] else []),
         }
@@ -249,6 +255,14 @@ def _admit(
     ):
         raise ValueError("ticket_mismatch")
     instructions = _instructions(agents[marker], data, manager)
+    # HM_ROLLOUT_ONLY — TEMPORARY. Only an explicitly signed attempt can select local.
+    if "rollout_local_sha256" in data:
+        instructions = rollout_only.current(manager, marker)
+        if (
+            instructions.sha256 != data["rollout_local_sha256"]
+            or instructions.profile != data["policy"]["name"]
+        ):
+            raise ValueError("local_changed")
     policy, rules = data["policy"], data["instructions"]
     receipt = {
         "execution_id": execution,
