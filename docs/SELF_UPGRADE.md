@@ -10,10 +10,6 @@ and `systemd-run` and validates the named user unit. macOS/launchd installations
 must omit `self_upgrade` and use the [manual upgrade procedure](INSTALL.md#9-upgrade-and-stop-safely)
 from a separate authorized session. A launchd label cannot replace `service`.
 
-**Harness scope: Claude only.** Unattended Codex runs have no network and cannot write outside
-their workspace, so a dispatched Codex worker cannot carry out this procedure. Upgrade from an
-authorized interactive session instead.
-
 ## One-time host setup
 
 Existing installations need this release and the updated, host-customized

@@ -8,12 +8,6 @@ from runner.manager import Manager
 from runner.store import Store
 
 
-@pytest.fixture(autouse=True)
-def fake_codex(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unattended runs require a Codex the runner can check, also with a fake adapter."""
-    monkeypatch.setenv("CODEX_PATH", str(Path(__file__).with_name("fake_codex")))
-
-
 @pytest.fixture
 def config(tmp_path):
     root = tmp_path / "projects"

@@ -10,7 +10,6 @@ from pathlib import Path
 from acp import PROTOCOL_VERSION, Client, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 
-from . import codex_limits
 from .codex_binary import CodexChoice, adapter_environment, select_codex
 from .instructions import UNATTENDED_TURN_INSTRUCTIONS
 
@@ -69,24 +68,18 @@ def central_prompt(prompt: str, assignment: str = "") -> str:
 class Callbacks(Client):
     def __init__(self, emit):
         self.emit = emit
-        self.contained = False
 
     async def session_update(self, session_id, update, **kwargs):
         self.emit(update.model_dump(mode="json", by_alias=True, exclude_none=True))
 
     async def request_permission(self, session_id, tool_call, options, **kwargs):
-        # Prototype policy: approve a single action, never persist broad grants. An
-        # unattended Codex run gets no approval that could take a command, an edit or
-        # its permissions outside the sandbox.
-        approved = not self.contained or codex_limits.approves(kwargs)
-        kinds = ("allow_once", "allow_always") if approved else ("reject_once", "reject_always")
-        option = None
-        for kind in kinds:
-            option = option or next((o for o in options if o.kind == kind), None)
+        # Prototype policy: approve a single action, never persist broad grants.
+        option = next((o for o in options if o.kind == "allow_once"), None)
+        option = option or next((o for o in options if o.kind == "allow_always"), None)
         self.emit(
             {
                 "sessionUpdate": "permission_decision",
-                "approved": approved and option is not None,
+                "approved": option is not None,
                 "toolCallId": tool_call.tool_call_id,
             }
         )
@@ -111,41 +104,26 @@ class ACPSession:
         self.unattended = False
         self.run_timeout: float | None = None
         self.codex: CodexChoice | None = None
-        self.state_dir: Path | None = None
-        self.limits: codex_limits.CodexLimits | None = None
 
-    def _service_environment(self) -> dict[str, str]:
+    async def start(self):
+        codex_env = {}
+        if self.agent.harness == "codex":
+            self.codex = await select_codex(self.command, Path(self.agent.workspace))
+            codex_env = adapter_environment(self.codex)
         # Inherit the host service user's login/config environment. Never copy it
         # into the API image, REST response, or log. Discard stale legacy
         # maintenance variables even if an older service file still sets them.
-        return {
-            k: v
-            for k, v in os.environ.items()
-            if k not in {"HIVEMAKE_OWNER_API_KEY", "HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET"}
-            and not k.startswith(("LOKI_", "HIVEMAKE_DISPATCH_"))
-        }
-
-    async def _codex_environment(self) -> dict[str, str]:
-        if self.agent.harness != "codex":
-            return {}
-        workspace = Path(self.agent.workspace)
-        self.codex = await select_codex(self.command, workspace)
-        if not self.unattended:
-            return adapter_environment(self.codex)
-        self.codex = await codex_limits.identify(self.codex, self.command)
-        self.limits = codex_limits.prepare(self.codex, self.state_dir)
-        self.callbacks.contained = True
-        environment = self.limits.environment()
-        await codex_limits.probe(self.limits, workspace, self._service_environment())
-        return environment
-
-    async def start(self):
-        codex_env = await self._codex_environment()
         self.process = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.agent.workspace,
             env={
-                **self._service_environment(),
+                **{
+                    k: v
+                    for k, v in os.environ.items()
+                    if k
+                    not in {"HIVEMAKE_OWNER_API_KEY", "HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET"}
+                    and not k.startswith(("LOKI_", "HIVEMAKE_DISPATCH_"))
+                },
                 **codex_env,
                 **self._unattended_env(),
             },
@@ -177,12 +155,6 @@ class ACPSession:
                 session = await self.connection.new_session(
                     cwd=self.agent.workspace, mcp_servers=[], **options
                 )
-                if self.limits:
-                    modes = session.modes
-                    codex_limits.verify_mode(self.limits, modes.current_mode_id if modes else None)
-                    await codex_limits.name_session(
-                        self.connection, session.session_id, self.agent.id
-                    )
                 self.session_id = session.session_id
         except BaseException:
             await self.close()

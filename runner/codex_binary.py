@@ -225,28 +225,21 @@ async def inspect_installed(candidate: Path, workspace: Path) -> CodexChoice | N
     return CodexChoice("installed", version, path)
 
 
-def adapter_package(command: tuple[str, ...]) -> Path | None:
-    """Find the @openai/codex package the adapter would load."""
+def bundled_version(command: tuple[str, ...]) -> CodexVersion | None:
+    """Read the version of the @openai/codex package the adapter would load."""
     executable = shutil.which(command[0])
     if executable is None:
         return None
     for folder in Path(executable).resolve().parents:
-        package = folder / "node_modules/@openai/codex"
-        if (package / "package.json").is_file():
-            return package
+        package = folder / "node_modules/@openai/codex/package.json"
+        try:
+            version = json.loads(package.read_text())["version"]
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return CodexVersion.parse(f"codex-cli {version}")
     return None
-
-
-def bundled_version(command: tuple[str, ...]) -> CodexVersion | None:
-    """Read the version of the @openai/codex package the adapter would load."""
-    package = adapter_package(command)
-    if package is None:
-        return None
-    try:
-        version = json.loads((package / "package.json").read_text())["version"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return CodexVersion.parse(f"codex-cli {version}")
 
 
 async def choose_codex(command: tuple[str, ...], workspace: Path) -> CodexChoice:

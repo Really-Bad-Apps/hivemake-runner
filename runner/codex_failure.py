@@ -1,4 +1,4 @@
-"""Name the reason a Codex run failed instead of returning its error text as an answer."""
+"""Name the reason a Codex turn failed instead of returning its error text as an answer."""
 
 import json
 import re
@@ -11,15 +11,11 @@ MODEL_UNSUPPORTED = "codex_model_unsupported"
 AUTHENTICATION = "codex_authentication_required"
 USAGE_LIMIT = "codex_usage_limit"
 PROVIDER_ERROR = "codex_provider_error"
-VERSION_UNSUPPORTED = "codex_version_unsupported"
-SANDBOX_UNAVAILABLE = "codex_sandbox_unavailable"
 SUMMARIES = {
     MODEL_UNSUPPORTED: "The configured model is not supported by this Codex or account",
     AUTHENTICATION: "Codex needs a new login",
     USAGE_LIMIT: "The Codex usage limit was reached",
     PROVIDER_ERROR: "The Codex provider rejected the request",
-    VERSION_UNSUPPORTED: "This Codex cannot keep unattended commands inside its sandbox",
-    SANDBOX_UNAVAILABLE: "The Codex sandbox could not be used, so nothing was run",
 }
 ERROR_INFO = {
     "modelNotFound": MODEL_UNSUPPORTED,

@@ -353,7 +353,6 @@ class Manager:
             if session.get("auto_close"):
                 session["runtime"].unattended = True
                 session["runtime"].run_timeout = self.config.run_timeout
-                session["runtime"].state_dir = self.config.state_dir
             async with asyncio.timeout(self.config.run_timeout):
                 reason = await session["runtime"].prompt(run["prompt"])
             if session["agent"].harness == "codex" and reason == "end_turn":

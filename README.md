@@ -228,60 +228,6 @@ When Codex or its provider rejects a turn, the run fails with one of these error
 message, shortened and with recognizable tokens removed. The message is left out of
 owner-policy runs, and the whole detail out of private administrator runs.
 
-### Unattended Codex runs
-
-Commands in a dispatched Codex run cannot leave its sandbox. They can write in the workspace
-and the temporary folders, including the shared `/tmp`, have no network, and cannot read the
-runner's state directory or `~/.config/hivemake-runner/runner.env`. A request to run a
-command outside, or for wider permissions, is refused at once and the agent carries on. MCP
-tools such as HiveMake's run outside the sandbox and keep working; Codex's automatic
-reviewer checks them.
-
-So `psql`, `gh`, `curl`, `ssh`, Docker and Git over the network do not work in these runs.
-`.git` and `.codex` in the workspace are read-only, so an agent cannot commit either. Work
-that needs these must be driven by a person or go through an MCP tool. That includes the
-[ticket-authorized runner upgrade](docs/SELF_UPGRADE.md). Interactive sessions and Claude
-runs are unchanged.
-
-Commands can still read other files the service account can read, such as `~/.codex/auth.json`
-or a runner key kept anywhere but the path above. `.git` and `.codex` folders below the top
-of the workspace stay writable. In a workspace that holds several repositories, a run could
-leave a Git hook or Codex setting there that takes effect when something else uses that
-folder later.
-
-The runner passes these limits on the Codex command line, above user and project
-configuration, and changes no Codex file. `allow` rules in `~/.codex/rules` or a project
-do not skip the sandbox. `INITIAL_AGENT_MODE=read-only` still tightens a run; no other
-value, and no access setting in `CODEX_CONFIG`, has an effect.
-
-**Not contained:** programs that Codex starts itself from user or project
-configuration, such as hooks and local (stdio) MCP servers, run outside the sandbox with the
-service account's access. Review that configuration before dispatching work to an agent.
-
-This needs Codex 0.179.0 or newer and a working Codex sandbox, both checked before the
-first model request. Otherwise the run fails with `codex_version_unsupported` or
-`codex_sandbox_unavailable`; it never continues without the limits.
-
-#### Before every Codex or adapter upgrade
-
-The limits rely on an experimental Codex setting and on details of the pinned adapter. The
-runner uses the installed Codex when it is newer than the bundled one, so **Codex can change
-without a runner release**. Install the new version where agents do not use it yet, put it
-first on `PATH`, and run the containment tests on a host with a working Codex sandbox:
-
-```bash
-npm ci --prefix adapters --ignore-scripts
-source bin/activate
-python -m pytest -rs tests/test_codex_containment.py                          # Codex on PATH
-HM_TEST_CODEX=bundled python -m pytest -rs tests/test_codex_containment.py    # bundled copy
-```
-
-Every test must pass and, on Linux, **none may be skipped**: without the pinned adapter or a
-sandbox they all skip, which proves nothing. Run the two commands one after the other: Codex
-0.180 and an older Codex can refuse to start their sandboxes side by side. The tests need no
-login and send nothing to a real model or HiveMake. `HM_TEST_CODEX_ACP` can name another
-copy of the pinned `codex-acp`.
-
 ## Use through HiveMake
 
 Use your HiveMake origin and owner runner key (or a human login for dispatch).
@@ -368,9 +314,9 @@ literal echoes of private restriction lines withheld. A free-form message can
 still paraphrase sensitive information. No profile provides an OS sandbox.
 Tailscale encrypts inter-host traffic. Do not expose the listener publicly.
 
-ACP permission requests are automatically approved (`allow_once` preferred), except in
-unattended Codex runs, where only MCP tool calls are. Harness sandbox settings are not
-weakened. Future human approval through HiveMake escalation is not implemented. Provider subscription logins remain on
+ACP permission requests are automatically approved (`allow_once` preferred).
+Harness sandbox settings are not weakened. Future human approval through
+HiveMake escalation is not implemented. Provider subscription logins remain on
 the host; the runner does not initiate login or fall back to API-key billing.
 Prompts, responses and events can contain private data. Logs omit prompt content,
 adapter stderr and registration credentials. Keep credentials, state and local
