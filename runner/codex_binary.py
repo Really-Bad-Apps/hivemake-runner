@@ -198,7 +198,13 @@ async def read_version(path: Path) -> CodexVersion | None:
         # Also stops children the binary left behind.
         with suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
-        await process.wait()
+        # A full stdout pipe pauses asyncio reads. Even after SIGKILL, wait()
+        # can then block on pipe closure. Discard buffered output in chunks,
+        # bounding cleanup in case an escaped descendant still holds the pipe.
+        async with asyncio.timeout(1):
+            while await process.stdout.read(MAX_VERSION_OUTPUT):
+                pass
+            await process.wait()
     return CodexVersion.parse(output.decode(errors="replace"))
 
 

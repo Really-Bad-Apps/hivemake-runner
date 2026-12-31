@@ -1,5 +1,6 @@
 """Codex selection: the newer usable copy wins and nothing untrusted runs."""
 
+import asyncio
 import json
 import os
 import sys
@@ -94,7 +95,30 @@ async def test_newest_of_several_installs_is_used(host, monkeypatch):
 )
 async def test_broken_installed_codex_falls_back(host, body):
     write_codex(host / "home/.local/bin/codex", body)
-    assert (await choose(host)).source == "bundled"
+    async with asyncio.timeout(3):
+        assert (await choose(host)).source == "bundled"
+
+
+async def test_noisy_version_drains_paused_pipe(
+    host: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_codex(host / "home/.local/bin/codex", "exec yes codex-cli")
+    read = asyncio.StreamReader.read
+    paused = False
+
+    async def delayed_read(reader: asyncio.StreamReader, n: int = -1) -> bytes:
+        nonlocal paused
+        # Let the real subprocess fill stdout before the probe consumes any of it.
+        if not paused:
+            while not reader._paused:
+                await asyncio.sleep(0.001)
+            paused = True
+        return await read(reader, n)
+
+    monkeypatch.setattr(asyncio.StreamReader, "read", delayed_read)
+    async with asyncio.timeout(3):
+        choice = await choose(host)
+    assert paused and choice.source == "bundled"
 
 
 async def test_hanging_installed_codex_is_stopped_with_its_children(host, monkeypatch):
