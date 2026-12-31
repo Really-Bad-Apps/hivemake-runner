@@ -74,6 +74,7 @@ class Instructions:
     sha256: str
     central: bool = False
     private_limits: str = field(default="", repr=False)
+    assignment_text: str = field(default="", repr=False)
 
     def metadata(self, harness):
         return {

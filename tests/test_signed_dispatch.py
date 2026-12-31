@@ -403,6 +403,7 @@ def central_message(lease: Lease, profile: str) -> dict:
 
 @pytest.mark.parametrize("profile", [READ_ONLY, WORKSPACE])
 @pytest.mark.parametrize("harness", ["codex", "claude"])
+@pytest.mark.parametrize("supplement", ["", "Inspect only. Do not work any other tickets."])
 async def test_sealed_non_admin_delivery(
     network: httpx.AsyncClient,
     manager: Manager,
@@ -410,10 +411,19 @@ async def test_sealed_non_admin_delivery(
     profile: str,
     harness: str,
     caplog: pytest.LogCaptureFixture,
+    supplement: str,
 ) -> None:
     lease.targets["demo"]["harness"] = harness
     root = install(manager, lease, profile)
     data = central_message(lease, profile)
+    if supplement:
+        data["assignment_instructions"] = {
+            "id": str(uuid4()),
+            "agent_id": data["agent_id"],
+            "version": 1,
+            "text": supplement,
+            "sha256": digest(supplement.encode()),
+        }
     if profile == WORKSPACE:
         extra = root.parent / "allowed"
         extra.mkdir()
@@ -441,6 +451,12 @@ async def test_sealed_non_admin_delivery(
     system = capture["options"].get("systemPrompt", {}).get("append", "")
     content = system + "".join(capture["blocks"])
     assert bool(system) == (harness == "claude")
+    assert content.count("Do not work any other tickets.") == 1
+    assert "Do not work other tickets or" not in content
+    assert content.count("Otherwise all HiveMake mutations through tools remain forbidden.") == 1
+    if supplement:
+        assert content.count(supplement) == 1
+        assert receipt["assignment_sha256"] == digest(supplement.encode())
     for item in (
         PRIVATE,
         "Shared lifecycle Ω",

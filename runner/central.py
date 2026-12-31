@@ -129,7 +129,7 @@ def _assignment_text(data: dict, limits: str) -> str:
     ):
         raise ValueError("conflicting_assignment")
     return (
-        "\n\nAssignment instructions for this ticket only. Do not work other tickets or "
+        "\n\nAssignment instructions for this ticket only. Do not "
         "expand the profile, folder permissions or local authority.\n" + text
     )
 
@@ -176,7 +176,14 @@ def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
         + limits
     )
     # The signed receipt identifies the public policy, as required by protocol 1.
-    return Instructions(policy["name"], text, policy["sha256"], central=True, private_limits=limits)
+    return Instructions(
+        policy["name"],
+        text,
+        policy["sha256"],
+        central=True,
+        private_limits=limits,
+        assignment_text=data.get("assignment_instructions", {}).get("text", ""),
+    )
 
 
 def _admit(
