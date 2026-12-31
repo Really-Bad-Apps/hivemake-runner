@@ -17,7 +17,9 @@ PRIVATE = "Synthetic owner boundary α"
 RELEASE = "c" * 64
 
 
-def prepare(config: Config, runner_id: str, profile: str, *, assignments: bool = False) -> Path:
+def prepare(
+    config: Config, runner_id: str, profile: str, *, assignments: bool = False, signed: bool = True
+) -> Path:
     project = config.roots[0]
     state = config.state_dir
     (state / "identity.json").write_text(json.dumps({"id": runner_id}))
@@ -44,7 +46,7 @@ def prepare(config: Config, runner_id: str, profile: str, *, assignments: bool =
         run_timeout=config.run_timeout,
         startup_timeout=config.startup_timeout,
         auto_update=str(root),
-        authenticated_dispatch=True,
+        authenticated_dispatch=signed,
         hivemake_url="https://fixture.invalid",
         listen_host="100.64.0.10",
         instruction_profiles={profile: {"file": str(release / "rendered" / (profile + ".md"))}},

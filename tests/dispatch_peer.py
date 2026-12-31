@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -18,15 +19,26 @@ from tests.admin_fixture import RELEASE, fake_identity
 from tests.policy_fixture import override, prepare
 
 
+def interrupt_commit(statement: str) -> None:
+    if statement == "COMMIT":
+        os._exit(77)
+
+
 class RegistrationReply:
+    store: Store
     status = 200
+    interrupt = False
 
     def post(self, url: str, **kwargs: object) -> "RegistrationReply":
         assert url == "https://fixture.invalid/api/runners/register"
         assert not kwargs["allow_redirects"]
-        assert kwargs["json"]["signed_dispatch"]
+        if not (Path(sys.argv[1]) / "automatic").exists():
+            assert kwargs["json"]["signed_dispatch"]
         print(json.dumps(kwargs["json"]), flush=True)
         self.data = json.loads(sys.stdin.readline())
+        if self.interrupt:
+            self.store.db.set_trace_callback(interrupt_commit)
+        self.status = self.data.pop("fixture_http_status", 200)
         return self
 
     async def __aenter__(self) -> "RegistrationReply":
@@ -58,13 +70,22 @@ async def main() -> None:
             startup_timeout=5,
             run_timeout=1800 if mode == "assignments" else 15,
         )
-        prepare(config, runner_id, profile, assignments=mode == "assignments")
+        prepare(
+            config,
+            runner_id,
+            profile,
+            assignments=mode == "assignments",
+            signed=mode != "automatic",
+        )
         if mode == "delegated":
             override(fixture / "updates", profile)
     path = fixture / "updates/releases" / RELEASE / "runner.yaml"
     fake_identity()
     config = Config.load(path)
-    store = Store(fixture / "runs.sqlite3")
+    store = Store(
+        (config.state_dir if (fixture / "automatic").exists() else fixture) / "runs.sqlite3"
+    )
+    RegistrationReply.store = store
     manager = Manager(config, store)
     # HM_ROLLOUT_ONLY — TEMPORARY. Synthetic version only.
     if (fixture / "rollout-build").exists():
@@ -75,7 +96,8 @@ async def main() -> None:
     manager.config_path = path
     manager.generation = load_generation(path)
     load_policy(manager)
-    for _ in range(2):
+    automatic = (fixture / "automatic").exists()
+    for _ in range(1 if automatic else 2):
         status = await register_once(
             RegistrationReply(), config, manager, runner_id, "Fixture", "hm_owner_fixture"
         )
@@ -85,7 +107,18 @@ async def main() -> None:
     try:
         await web.TCPSite(app, "127.0.0.1", 0).start()
         print(app.addresses[0][1], flush=True)
-        await asyncio.to_thread(sys.stdin.readline)
+        while True:
+            command = (await asyncio.to_thread(sys.stdin.readline)).strip()
+            if not automatic or command not in ("heartbeat", "interrupt-commit"):
+                break
+            if command == "interrupt-commit":
+                # Install only after constructing the proof, when the server
+                # reply arrives. Stop inside the actual SQLite transition.
+                RegistrationReply.interrupt = True
+            await register_once(
+                RegistrationReply(), config, manager, runner_id, "Fixture", "hm_owner_fixture"
+            )
+            print("ok", flush=True)
     finally:
         await app.cleanup()
         await manager.shutdown()

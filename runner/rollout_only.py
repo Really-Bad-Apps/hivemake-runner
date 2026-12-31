@@ -7,7 +7,7 @@ from typing import Any
 
 from aiohttp import web
 
-from . import admin_policy, local_policy
+from . import admin_policy, local_policy, policy_setup
 from .dispatch_auth import AUTHENTICATED, MANAGER
 from .instructions import Instructions, PolicyText, load_instructions
 
@@ -45,20 +45,28 @@ async def inspect_local(request: web.Request) -> web.Response:
     manager = request.app[MANAGER]
     lease = request.get(AUTHENTICATED)
     marker = request.match_info["marker"]
-    if not lease or marker not in lease.targets:
+    if not lease:
         return web.json_response({"error": "not_enrolled"}, status=403)
     try:
         await manager.refresh_async()
         agent = manager.agents[marker]
-        local = await asyncio.to_thread(current, manager, marker)
+        if marker in lease.targets:
+            local = await asyncio.to_thread(current, manager, marker)
+            result = {"profile": local.profile, "sha256": local.sha256}
+        elif policy_setup.read(manager.store.db):
+            result = await asyncio.to_thread(policy_setup.evidence, manager, marker)
+            result.update(
+                harness=agent.harness,
+                workspace_sha256=hashlib.sha256(agent.workspace.encode()).hexdigest(),
+            )
+        else:
+            return web.json_response({"error": "not_enrolled"}, status=403)
         if (
             manager.lease != lease
             or not lease.fresh(request)
             or agent != manager.agents.get(marker)
         ):
             raise ValueError
-        return web.json_response(
-            {"profile": local.profile, "sha256": local.sha256, "busy": marker in manager.busy}
-        )
+        return web.json_response({**result, "busy": marker in manager.busy})
     except Exception:
         return web.json_response({"error": "local_unverified"}, status=409)

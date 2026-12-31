@@ -28,7 +28,7 @@ class Lease:
     secret: bytes = field(repr=False)
 
     @classmethod
-    def parse(cls, runner: str, data: dict) -> "Lease":
+    def parse(cls, runner: str, data: dict, *, allow_empty: bool = False) -> "Lease":
         if (
             data["runner"] != runner
             or type(data["protocol"]) is not int
@@ -37,7 +37,7 @@ class Lease:
             or not time.time() < data["expires"] <= time.time() + 120
             or not re.fullmatch("[0-9a-f]{64}", data["secret"])
             or not isinstance(data["targets"], dict)
-            or not data["targets"]
+            or (not allow_empty and not data["targets"])
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", data["machine"])
         ):
             raise ValueError("invalid_lease")

@@ -5,11 +5,13 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 from dataclasses import asdict
 from uuid import UUID, uuid4
 
 import aiohttp
 
+from . import policy_setup
 from .dispatch_auth import Lease
 from .manager import RunnerError
 
@@ -58,6 +60,8 @@ async def register_once(client, config, manager, runner_id, display_name, key):
         payload["running_build"] = (
             asdict(manager.running_build) if manager.running_build is not None else None
         )
+    if config.hivemake_url.startswith("https://") and payload.get("running_build"):
+        await policy_setup.attach(manager, payload)
     async with client.post(
         config.hivemake_url + "/api/runners/register",
         json=payload,
@@ -65,33 +69,34 @@ async def register_once(client, config, manager, runner_id, display_name, key):
         allow_redirects=False,
     ) as response:
         # Never log response bodies: reverse proxies can echo Authorization.
-        if manager.authenticated_dispatch:
-            if response.status != 200:
-                manager.lease = None
-                return response.status
-            try:
-                reply = await response.json()
-                if reply["id"] != runner_id:
-                    raise ValueError("wrong_runner")
-                lease = Lease.parse(runner_id, reply["dispatch_lease"])
-            except (ValueError, TypeError, KeyError, AttributeError, aiohttp.ContentTypeError):
-                manager.lease = None
-                return 403
-            previous = manager.lease
-            manager.lease = lease
-            if not previous or previous.targets != lease.targets:
-                await manager.refresh_async()
+        if response.status != 200 and manager.authenticated_dispatch:
+            manager.lease = None
+            return response.status
         if response.status == 200:
             try:
-                if not manager.authenticated_dispatch:
-                    reply = await response.json()
+                reply = await response.json()
+                previous = manager.lease if manager.authenticated_dispatch else None
+                if config.hivemake_url.startswith("https://") and (
+                    "setup_request" in reply or "setup_proof" in payload
+                ):
+                    policy_setup.accept(manager, payload, reply)
+                if manager.authenticated_dispatch:
+                    if reply["id"] != runner_id:
+                        raise ValueError("wrong_runner")
+                    lease = Lease.parse(
+                        runner_id, reply["dispatch_lease"], allow_empty="setup_proof" in payload
+                    )
+                    manager.lease = lease
+                    if not previous or previous.targets != lease.targets:
+                        await manager.refresh_async()
                 manager.running_build_supported = (
                     isinstance(reply, dict) and reply.get("running_build_supported") is True
                 )
-            except (ValueError, aiohttp.ContentTypeError):
-                # A proxy HTML/error page is not capability negotiation.
-                # Preserve the last known mode until a valid JSON response.
-                pass
+            except (ValueError, TypeError, KeyError, AttributeError, aiohttp.ContentTypeError):
+                # Unsigned legacy registration permits a non-JSON response.
+                if manager.authenticated_dispatch or "setup_proof" in payload:
+                    manager.lease = None
+                    return 403
         elif response.status == 422 and "running_build" in payload:
             # Only this precise strict-schema rejection permits compatibility
             # fallback. Other validation failures remain visible and unchanged.
@@ -131,7 +136,14 @@ async def heartbeat(config, manager, runner_id, display_name, key):
                         display_name,
                         status,
                     )
-            except (aiohttp.ClientError, TimeoutError, RunnerError, ValueError) as exc:
+            except (
+                aiohttp.ClientError,
+                TimeoutError,
+                RunnerError,
+                ValueError,
+                sqlite3.Error,
+                OSError,
+            ) as exc:
                 manager.registered = False
                 logger.warning(
                     "runner_registration_failed runner_id=%s display_name=%s type=%s",

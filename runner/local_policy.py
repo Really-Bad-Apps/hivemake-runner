@@ -43,7 +43,7 @@ def verify_fixed_grant(sealed: dict, grant: ProfileGrant, text: str) -> None:
     verify_fixed(text, grant.values)
 
 
-def installed(manager: Any, root: Path, name: str) -> Installed:
+def installed(manager: Any, root: Path, name: str, *, preparing: bool = False) -> Installed:
     owner = private_owner(root)
     validate_owner(owner)
     release = generation_path(root, current(root))
@@ -56,7 +56,7 @@ def installed(manager: Any, root: Path, name: str) -> Installed:
         or owner.socket != str(config.socket)
         or manager.config_path != release / "runner.yaml"
         or config.self_upgrade
-        or not config.authenticated_dispatch
+        or not (config.authenticated_dispatch or preparing or manager.authenticated_dispatch)
     ):
         raise ValueError
     generation = verify_generation(release, owner)
@@ -137,9 +137,8 @@ def check_current(manager: Any, effective: Instructions) -> None:
         # HM_ROLLOUT_ONLY — TEMPORARY. The installed profile has its own
         # restriction formatting. Compare the entire profile before reservation.
         if not effective.central:
-            if (
-                loaded.sha256 != hashes[name]
-                or effective != replace(loaded, private_limits=owner.profiles[name].restrictions)
+            if loaded.sha256 != hashes[name] or effective != replace(
+                loaded, private_limits=owner.profiles[name].restrictions
             ):
                 raise ValueError
             return
