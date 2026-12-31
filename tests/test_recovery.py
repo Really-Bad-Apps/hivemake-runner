@@ -208,6 +208,7 @@ async def test_execution_id_survives_restart(config, tmp_path):
     from runner.manager import Manager
     from runner.store import Store
 
+    config.state_dir.mkdir()
     path = tmp_path / "dedup.sqlite3"
     store = Store(path)
     first = Manager(config, store)

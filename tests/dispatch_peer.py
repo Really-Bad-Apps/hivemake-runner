@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -40,6 +41,7 @@ class RegistrationReply:
 
 
 async def main() -> None:
+    os.environ["CODEX_PATH"] = str(Path(__file__).with_name("fake_codex").resolve())
     runner_id = sys.stdin.readline().strip()
     fixture = Path(sys.argv[1])
     if len(sys.argv) > 2:

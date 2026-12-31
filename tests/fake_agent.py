@@ -12,6 +12,8 @@ from acp.exceptions import RequestError
 from acp.schema import (
     AgentMessageChunk,
     PermissionOption,
+    SessionMode,
+    SessionModeState,
     TextContentBlock,
     ToolCallUpdate,
 )
@@ -24,6 +26,16 @@ class Echo(Agent):
 
     def on_connect(self, conn):
         self.conn = conn
+        # The Python agent library does not route this standard request yet.
+        self.route = conn._conn._handler
+        conn._conn._handler = self.handle
+        self.title = None
+
+    async def handle(self, method: str, params: dict | None, is_notification: bool) -> object:
+        if method == "session/set_title" and not os.environ.get("FAKE_AGENT_NO_TITLE"):
+            self.title = params["title"]
+            return {}
+        return await self.route(method, params, is_notification)
 
     async def initialize(self, protocol_version, **kwargs):
         return InitializeResponse(protocolVersion=protocol_version)
@@ -33,7 +45,25 @@ class Echo(Agent):
         self.counts[sid] = 0
         self.cwd = Path(cwd)
         self.session_options = kwargs
-        return NewSessionResponse(sessionId=sid)
+        mode = os.environ.get("FAKE_AGENT_MODE") or os.environ.get("INITIAL_AGENT_MODE")
+        if mode is None:
+            return NewSessionResponse(sessionId=sid)
+        modes = SessionModeState(
+            currentModeId=mode, availableModes=[SessionMode(id=mode, name=mode)]
+        )
+        return NewSessionResponse(sessionId=sid, modes=modes)
+
+    async def ask(self, session_id: str, **meta: object) -> str:
+        permission = await self.conn.request_permission(
+            session_id=session_id,
+            tool_call=ToolCallUpdate(toolCallId="ask"),
+            options=[
+                PermissionOption(optionId="yes", name="Allow once", kind="allow_once"),
+                PermissionOption(optionId="no", name="Reject", kind="reject_once"),
+            ],
+            **meta,
+        )
+        return permission.outcome.option_id
 
     async def prompt(self, session_id, prompt, **kwargs):
         self.counts[session_id] += 1
@@ -114,8 +144,12 @@ class Echo(Agent):
                 "blocks": [block.text for block in prompt],
             })
         if text == "codex_env":
-            names = ("CODEX_PATH", "CODEX_CONFIG", "INITIAL_AGENT_MODE")
-            text = json.dumps({name: os.environ.get(name) for name in names})
+            names = ("CODEX_PATH", "CODEX_CONFIG", "INITIAL_AGENT_MODE", "HIVEMAKE_CODEX_PROFILE")
+            text = json.dumps({name: os.environ.get(name) for name in names} | {
+                "title": self.title,
+                "command": await self.ask(session_id),
+                "ticket_tool": await self.ask(session_id, is_mcp_tool_approval=True),
+            })
         if text == "crash":
             sys.exit(7)
         if text == "hang":
