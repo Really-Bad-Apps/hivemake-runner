@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from acp import Agent, InitializeResponse, NewSessionResponse, PromptResponse, run_agent
+from acp.exceptions import RequestError
 from acp.schema import (
     AgentMessageChunk,
     PermissionOption,
@@ -112,6 +113,9 @@ class Echo(Agent):
                 "background_disabled": os.environ.get("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"),
                 "blocks": [block.text for block in prompt],
             })
+        if text == "codex_env":
+            names = ("CODEX_PATH", "CODEX_CONFIG", "INITIAL_AGENT_MODE")
+            text = json.dumps({name: os.environ.get(name) for name in names})
         if text == "crash":
             sys.exit(7)
         if text == "hang":
@@ -142,10 +146,15 @@ class Echo(Agent):
                 sessionUpdate="agent_message_chunk",
                 content=TextContentBlock(
                     type="text",
-                    text=text if capture_dispatch else f"turn {self.counts[session_id]}: {text}",
+                    text=text.removeprefix("raw:")
+                    if capture_dispatch or text.startswith("raw:")
+                    else f"turn {self.counts[session_id]}: {text}",
                 ),
             ),
         )
+        if "LOCAL_REJECTED_TURN" in text:
+            data = {"message": "Codex turn failed.", "codexErrorInfo": "modelNotFound"}
+            raise RequestError(-32603, "Internal error", data)
         return PromptResponse(stopReason="end_turn")
 
     async def cancel(self, session_id, **kwargs):

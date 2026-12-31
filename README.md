@@ -185,9 +185,10 @@ Delivery is implemented inside the runner for the pinned adapters:
 | Claude | `session/new` metadata appends to the `claude_code` system-prompt preset | Normal project instruction loading remains enabled |
 | Codex | A separate text block precedes the first request in the same ACP prompt | Normal `AGENTS.md` loading remains enabled |
 
-Codex ACP 2.1.1 does not expose supplemental system/developer instructions at session
-creation. Its fallback is **user-level conversation context**, not a system message;
-it generates no extra initialization turn. Follow-ups reuse the initialized
+For Codex this is **user-level conversation context**, not a system message; it
+generates no extra initialization turn. Codex ACP 2.17.0 also accepts an appended
+system prompt at session creation. The runner does not use it yet, because it would
+change how strongly existing profiles bind. Follow-ups reuse the initialized
 conversation. Claude uses its adapter's native append mechanism, not a replacement
 system prompt. Keep the pinned adapter versions, and verify these integration paths
 when upgrading them.
@@ -197,6 +198,35 @@ instructions. Direct human launches are unaffected. These profiles are behaviora
 instructions, not filesystem restrictions or a sandbox. Existing permission handling
 is unchanged; the agent is expected to follow the shared profile just as it follows
 project instructions. Ticket routing and human escalation are separate features.
+
+## Which Codex runs
+
+The Codex ACP adapter bundles its own Codex, which may be older than the one the
+service account uses. A model that only the installed Codex knows then fails. At the
+start of each Codex session the runner therefore picks, in order:
+
+1. `CODEX_PATH`, when the owner set it in the service environment.
+2. The newest installed Codex, when it is newer than the bundled one. The runner looks
+   in the service `PATH`, `~/.local/bin`, `$CODEX_HOME/packages/standalone/current/bin`,
+   `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
+3. The Codex bundled with the adapter.
+
+An installed Codex is ignored if its version check fails or takes over five seconds,
+if it is inside the agent's workspace, or if another user could replace it. Updating
+Codex takes effect at the next session, without a runner restart. The runner never
+downloads or updates Codex. The log line `codex_selected` names the source and version.
+
+The runner also starts Codex in the adapter's `agent` mode, with no network access and
+no extra writable folders. Codex ACP 2.1.1 always did this; later versions would
+otherwise let a trusted project's `.codex/config.toml` widen it. An owner can still set
+`INITIAL_AGENT_MODE` or `CODEX_CONFIG` in the service environment. For read-only runs set
+`INITIAL_AGENT_MODE=read-only`; `sandbox_mode` in `CODEX_CONFIG` alone does not apply.
+
+When Codex or its provider rejects a turn, the run fails with one of these errors:
+`codex_model_unsupported`, `codex_authentication_required`, `codex_usage_limit` or
+`codex_provider_error`. `error_detail` adds the Codex version and the provider's
+message, shortened and with recognizable tokens removed. The message is left out of
+owner-policy runs, and the whole detail out of private administrator runs.
 
 ## Use through HiveMake
 

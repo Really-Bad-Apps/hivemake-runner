@@ -4,10 +4,12 @@ import asyncio
 import os
 import signal
 from contextlib import suppress
+from pathlib import Path
 
 from acp import PROTOCOL_VERSION, Client, connect_to_agent, text_block
 from acp.schema import ClientCapabilities, RequestPermissionResponse
 
+from .codex_binary import CodexChoice, adapter_environment, select_codex
 from .instructions import UNATTENDED_TURN_INSTRUCTIONS
 
 
@@ -67,8 +69,13 @@ class ACPSession:
         self._close_task = None
         self.unattended = False
         self.run_timeout: float | None = None
+        self.codex: CodexChoice | None = None
 
     async def start(self):
+        codex_env = {}
+        if self.agent.harness == "codex":
+            self.codex = await select_codex(self.command, Path(self.agent.workspace))
+            codex_env = adapter_environment(self.codex)
         # Inherit the host service user's login/config environment. Never copy it
         # into the API image, REST response, or log. Discard stale legacy
         # maintenance variables even if an older service file still sets them.
@@ -83,6 +90,7 @@ class ACPSession:
                     not in {"HIVEMAKE_OWNER_API_KEY", "HIVEMAKE_RUN_ID", "HIVEMAKE_RUNNER_SOCKET"}
                     and not k.startswith(("LOKI_", "HIVEMAKE_DISPATCH_"))
                 },
+                **codex_env,
                 **self._unattended_env(),
             },
             stdin=asyncio.subprocess.PIPE,
@@ -137,8 +145,9 @@ class ACPSession:
         central = self.instructions and self.instructions.central
         blocks = [text_block(central_prompt(text) if central else text)]
         if self.first_prompt and self.instructions and self.agent.harness == "codex":
-            # codex-acp 2.1.1 exposes no supplemental system/developer field.
-            # Use standard ACP text context before the first user request.
+            # Use standard ACP text context before the first user request. codex-acp
+            # 2.17.0 also accepts an appended system prompt; adopting it would change
+            # how strongly existing profiles bind, so it needs its own review.
             blocks.insert(0, text_block(
                 "Runner session instructions (apply throughout this conversation):\n\n"
                 + self.instructions.text

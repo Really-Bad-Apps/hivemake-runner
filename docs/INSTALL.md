@@ -22,7 +22,8 @@ needs its own setup verification. Use this reviewed
 runbook throughout; the pinned checkout's bundled install guide predates this
 release-pin update.
 Earlier production installation used Python 3.13, Node 24, Claude ACP 0.87.0 and
-Codex ACP 2.1.1; adapter versions are unchanged. Real production acceptance on
+Codex ACP 2.1.1. The lockfile now pins Codex ACP 2.17.0, which has not yet run a real
+signed-in ticket. Real production acceptance on
 the earlier runner code covered Claude executing `whoami` and `hostname`,
 with the caller's blocking MCP request returning the dispatcher-applied result.
 It did **not** prove the worker's outbound MCP connection or long-running jobs.
@@ -164,9 +165,9 @@ fi
 npm ci --prefix "$HM_RUNNER_ROOT/adapters" --ignore-scripts
 ```
 
-Use the committed lockfile. This revision retains both adapter versions and
-patches vulnerable dependencies, including a Zod 4.6.6 override. Its npm audit
-reported zero vulnerabilities on 2026-10-29; later advisory results may differ.
+Use the committed lockfile. It pins both adapter versions and a Zod 4.6.6 override.
+On 2026-12-31 npm audit reported two moderate findings, both from the transitive
+`hono` package; later advisory results may differ.
 If npm reports vulnerabilities, inspect `npm audit --prefix
 "$HM_RUNNER_ROOT/adapters"` and send findings to the runner owner. Do not run
 `npm audit fix --force`: it can replace the adapter with an unreviewed version.

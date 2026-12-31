@@ -6,7 +6,7 @@
     "zod": "4.6.6"
   },
   "dependencies": {
-    "@agentclientprotocol/codex-acp": "2.1.1",
+    "@agentclientprotocol/codex-acp": "2.17.0",
     "@agentclientprotocol/claude-agent-acp": "0.87.0"
   }
 }

@@ -10,7 +10,9 @@ import time
 from contextlib import suppress
 from uuid import UUID, uuid4
 
-from . import admin_policy, local_policy, upgrade_control
+from acp.exceptions import RequestError
+
+from . import admin_policy, codex_failure, local_policy, upgrade_control
 from .acp_session import ACPSession
 from .central import Admission, matches
 from .delivery_journal import recover_retired_deliveries
@@ -349,6 +351,12 @@ class Manager:
                 session["runtime"].run_timeout = self.config.run_timeout
             async with asyncio.timeout(self.config.run_timeout):
                 reason = await session["runtime"].prompt(run["prompt"])
+            if session["agent"].harness == "codex" and reason == "end_turn":
+                failure = codex_failure.from_completed(
+                    session.get("private_reply") or run["response"]
+                )
+                if failure and run["status"] != "cancelling":
+                    raise failure
             if admin_policy.private_run(run):
                 if reason != "cancelled" and run["status"] != "cancelling":
                     run["admin_outcome"] = (
@@ -381,9 +389,7 @@ class Manager:
             run.update(status="failed", error="run_timeout")
             failed = True
         except Exception as exc:
-            # Do not leak provider errors containing local config or tokens.
-            run.update(status="failed", error="adapter_error", error_type=type(exc).__name__)
-            log.warning("adapter_error run_id=%s type=%s", run["id"], type(exc).__name__)
+            self._record_failure(session, run, exc)
             failed = True
         finally:
             # Own finalization independently: cancellation may stop prompt work,
@@ -395,6 +401,23 @@ class Manager:
                 except asyncio.CancelledError:
                     continue
             await finalizer
+
+    def _record_failure(self, session: dict, run: dict, exc: Exception) -> None:
+        # Do not leak provider errors containing local config or tokens.
+        run.update(status="failed", error="adapter_error", error_type=type(exc).__name__)
+        failure = exc if isinstance(exc, codex_failure.CodexFailure) else None
+        if session["agent"].harness == "codex" and isinstance(exc, RequestError):
+            text = session.get("private_reply") or run["response"]
+            failure = codex_failure.from_request_error(exc, text)
+        if failure:
+            run["error"] = failure.code
+            if not admin_policy.private_run(run):
+                codex = getattr(session["runtime"], "codex", None)
+                run["error_detail"] = failure.detail(
+                    str(codex.version) if codex and codex.version else "version unknown",
+                    include_message="receipt" not in run,
+                )
+        log.warning("%s run_id=%s type=%s", run["error"], run["id"], type(exc).__name__)
 
     async def _finalize(self, session, run, failed):
         if failed or run["status"] in ("cancelled", "interrupted"):
