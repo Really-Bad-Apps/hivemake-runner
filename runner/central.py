@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import logging
+import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
@@ -20,6 +22,10 @@ from .instructions import Instructions
 from .updates.models import unique_fields
 
 LIMIT = 65536
+
+
+class TicketHiveMismatch(ValueError):
+    """Safe to return over the authenticated transport."""
 
 
 @dataclass(frozen=True)
@@ -201,6 +207,7 @@ def _admit(
             "target",
             "agent_id",
             "ticket_id",
+            *(["ticket_hive_id"] if "ticket_hive_id" in data else []),
             "prompt",
             "policy",
             "instructions",
@@ -241,7 +248,16 @@ def _admit(
         raise ValueError("target_mismatch")
     prompt = data["prompt"]
     prefix, separator, body = prompt.partition("\nTICKET DATA:\n")
-    ticket = json.loads(body)
+    ticket = json.loads(body, object_pairs_hook=unique_fields)
+    # Only the authenticated dispatcher can attest a different ticket hive.
+    # The lease above always identifies the agent and its own hive.
+    origin = data.get("ticket_hive_id", target["hive_id"])
+    if (
+        ticket.get("hive_id") != origin
+        or str(UUID(origin)) != origin
+        or ("ticket_hive_id" in data and origin == target["hive_id"])
+    ):
+        raise ValueError("ticket_hive_mismatch")
     if (
         not prefix
         or not separator
@@ -249,7 +265,6 @@ def _admit(
         or ticket["id"] != data["ticket_id"]
         or str(UUID(ticket["id"])) != ticket["id"]
         or ticket["assigned_agent_id"] != target["agent_id"]
-        or ticket["hive_id"] != target["hive_id"]
         or ticket["runner_binding"]
         != {"runner_id": lease.runner, "owner_id": lease.owner, "runner_agent_id": marker}
     ):
@@ -285,5 +300,28 @@ def admit(
 ) -> Admission:
     try:
         return _admit(raw, execution, lease, agents, manager)
-    except (ValueError, TypeError, AttributeError, KeyError, OSError, RuntimeError):
+    except (ValueError, TypeError, AttributeError, KeyError, OSError, RuntimeError) as exc:
+        # Never log parser details, local paths, policy text or arbitrary request data.
+        reason = str(exc)
+        if reason not in {
+            "ticket_hive_mismatch",
+            "target_mismatch",
+            "ticket_mismatch",
+            "invalid_document",
+            "invalid_policy",
+            "invalid_assignment",
+            "conflicting_assignment",
+            "profile_mismatch",
+            "invalid_folders",
+            "admin_preview_changed",
+            "reserved_local_field",
+            "local_changed",
+        }:
+            reason = "invalid_request"
+        identifier = execution if re.fullmatch(r"[0-9a-f-]{36}", str(execution)) else "invalid"
+        logging.getLogger(__name__).warning(
+            "policy_delivery_refused execution_id=%s reason=%s", identifier, reason
+        )
+        if reason == "ticket_hive_mismatch":
+            raise TicketHiveMismatch("invalid_central_request") from None
         raise ValueError("invalid_central_request") from None

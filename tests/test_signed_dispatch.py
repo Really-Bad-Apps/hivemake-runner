@@ -732,3 +732,20 @@ def test_assignment_document_bound_and_private(manager: Manager, lease: Lease) -
         }
         with pytest.raises(ValueError, match="invalid_central_request"):
             admit(pack(data), execution, lease, manager.agents, manager=manager)
+
+
+def test_ticket_hive_is_bound_separately(
+    manager: Manager, lease: Lease, caplog: pytest.LogCaptureFixture
+) -> None:
+    install(manager, lease)
+    data = message(lease)
+    execution = data["target"]["execution_id"]
+    origin = str(uuid4())
+    data["prompt"] = data["prompt"].replace(lease.targets["demo"]["hive_id"], origin)
+    for invalid in ({}, {"ticket_hive_id": str(uuid4())}, {"ticket_hive_id": "PRIVATE_FIXTURE"}):
+        with pytest.raises(ValueError, match="invalid_central_request"):
+            admit(pack(data | invalid), execution, lease, manager.agents, manager=manager)
+    data["ticket_hive_id"] = origin
+    assert admit(pack(data), execution, lease, manager.agents, manager=manager).marker == "demo"
+    assert "ticket_hive_mismatch" in caplog.text
+    assert "PRIVATE_FIXTURE" not in caplog.text

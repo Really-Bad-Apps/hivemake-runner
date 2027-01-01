@@ -72,9 +72,12 @@ class Echo(Agent):
                         in content.splitlines()
                     )
                 capture = {"admin": True, "secret_env": capture["secret_env"]}
-                assert content.count("## Owner-approved operating procedure") == 1
-                assert content.count("## Binding local policy") == 1
-                if "Compare two health samples" in content:
+                local = "LOCAL_SIGNED_FIXTURE_LOCAL_ADMIN" in text
+                assert content.count("## Owner-approved operating procedure") == int(not local)
+                assert content.count("## Binding local policy") == int(not local)
+                if local:
+                    assert "record the initial health" not in content
+                elif "Compare two health samples" in content:
                     assert content.count("Compare two health samples") == 1
                     assert "record the initial health" not in content
                     assert "Defer maintenance if the error count rises." in content

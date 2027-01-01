@@ -24,7 +24,7 @@ from . import (
     upgrade_control,
 )
 from .build_info import capture_running_build
-from .central import admit, preview_admin
+from .central import TicketHiveMismatch, admit, preview_admin
 from .config import Config
 from .dispatch_auth import AUTHENTICATED, MANAGER, authenticate
 from .logging_setup import setup_logging
@@ -43,6 +43,8 @@ async def errors(request, handler):
         return await handler(request)
     except RunnerError as exc:
         return web.json_response({"error": exc.code}, status=exc.status)
+    except TicketHiveMismatch:
+        return web.json_response({"error": "ticket_hive_mismatch"}, status=400)
     except (ValueError, TypeError):
         return web.json_response({"error": "invalid_request"}, status=400)
     except web.HTTPException:
@@ -248,6 +250,8 @@ def create_control_app(manager):
             web.get("/health", health),
             web.get("/dispatch/v1/capability", capability),
             web.get("/dispatch/v1/capability/admin", capability),
+            web.get("/dispatch/v1/capability/cross-hive", capability),
+            web.get("/dispatch/v1/capability/cross-hive/admin", capability),
             web.post("/dispatch/v1/admin-preview/{marker}", admin_preview),
             web.put("/dispatch/v1/executions/{execution_id}", central_execution),
             web.get("/updates", update_status),
