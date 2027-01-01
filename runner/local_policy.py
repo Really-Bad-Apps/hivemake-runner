@@ -31,7 +31,7 @@ def private_owner(root: Path) -> Enrollment:
 def verify_fixed_grant(sealed: dict, grant: ProfileGrant, text: str) -> None:
     # Never drop extra owner fields when the Compose-only section is inactive.
     if grant.capabilities != ["ticket-admin"] or grant.resources:
-        raise ValueError
+        raise ValueError("fixed_capabilities")
     fields = {
         key
         for section in sealed["sections"]
@@ -39,7 +39,7 @@ def verify_fixed_grant(sealed: dict, grant: ProfileGrant, text: str) -> None:
         for key in MARKER.findall(section["text"])
     }
     if fields != grant.values.keys():
-        raise ValueError
+        raise ValueError("fixed_fields")
     verify_fixed(text, grant.values)
 
 
@@ -96,7 +96,18 @@ def installed(manager: Any, root: Path, name: str, *, preparing: bool = False) -
     hashes = manager.policy_hashes if active else generation["policy_hashes"]
     if hashes[name] != digest(text.encode()):
         raise ValueError
-    return Installed(text, grant.restrictions)
+    return Installed(text, reply_limits(name, grant))
+
+
+def reply_limits(name: str, grant: ProfileGrant) -> str:
+    restrictions = grant.restrictions
+    if name == "ticket-admin" and CAPABILITY not in grant.capabilities:
+        # Keep owner annotations in the reply filter as well as the sealed text.
+        for key in ("HOSTNAME", "OS_USER", "COMPOSE_PROJECT", "OWNED_SERVICES"):
+            value = grant.values[key]
+            if "(" in value or ";" in value or " and any " in value or "`" in value:
+                restrictions += "\n" + value
+    return restrictions
 
 
 def limits(manager: Any, name: str) -> str:

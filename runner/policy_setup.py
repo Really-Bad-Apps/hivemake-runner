@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import sqlite3
 import stat
@@ -11,9 +12,49 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import admin_policy, local_policy, upgrade_control
+from .compose_scope import ScopeError
 from .dispatch_auth import Lease
 from .instructions import PolicyText, load_instructions
 from .updates.control import idle
+
+logger = logging.getLogger(__name__)
+
+
+def log_failure(exc: Exception) -> None:
+    # No arbitrary exception messages, host paths, policy fields or tracebacks.
+    reason = "installed_profile_unverified"
+    if isinstance(exc, OSError):
+        reason = "profile_file_unavailable"
+    elif isinstance(exc, ScopeError):
+        reason = "invalid_host_scope"
+    if str(exc) in {
+        "fixed_capabilities",
+        "fixed_fields",
+        "ambiguous_fixed_scope",
+        "unsafe_parent",
+        "unsafe_file",
+        "ambiguous_identity",
+        "user_mismatch",
+        "host_mismatch",
+        "ambiguous_compose_project",
+        "ambiguous_service_exception",
+        "ambiguous_service_condition",
+        "ambiguous_service_list",
+        "fixed_field_mismatch",
+        "unsupported_profile",
+        "profile_changed",
+        "generation_authority_mismatch",
+        "generation_integrity_failed",
+        "admin_scope_unverified",
+        "compose_scope_unavailable",
+        "instruction_profile_too_large",
+        "admin_instructions_too_large",
+        "private_state_required",
+        "owner_configuration_changed",
+        "installation_account_mismatch",
+    }:
+        reason = str(exc)
+    logger.warning("policy_setup_verification_failed reason=%s", reason)
 
 
 def evidence(manager: Any, marker: str) -> dict:
@@ -69,6 +110,7 @@ def begin(manager: Any, request: dict) -> None:
         return
     info = config.state_dir.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        log_failure(ValueError("private_state_required"))
         raise ValueError("private_state_required")
     key = Ed25519PrivateKey.generate()
     state = dict(
@@ -117,11 +159,13 @@ async def collect_profiles(manager: Any, agents: list[dict], state: dict) -> dic
                     )
                     if local.sha256 == target.get(admin_policy.FIELD):
                         continue
-                except ValueError:
+                except ValueError as exc:
+                    log_failure(exc)
                     continue
         try:
             profiles[marker] = await asyncio.to_thread(evidence, manager, marker)
-        except Exception:
+        except Exception as exc:
+            log_failure(exc)
             if phase == "prepare":
                 return None
     return profiles
