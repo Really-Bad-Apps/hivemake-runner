@@ -129,6 +129,24 @@ virtual environments, and does not follow symlinks. Duplicate IDs on one host
 are excluded with discovery errors. Different runner hosts can use the same
 agent ID: API calls identify both the runner UUID and agent ID.
 
+### Projects without agent.yaml
+
+On a host with the `ticket-read-only` profile installed, a project that holds a
+HiveMake agent key in `.mcp.json` or `.codex/config.toml` is listed without an
+`agent.yaml`. The runner writes nothing in the project. It is always reported
+with the read-only profile, and Codex is used when `.codex/config.toml` holds
+the key. Its ID is `key-` and the first 48 hex digits of the key's SHA-256, so
+HiveMake can recognize the agent. The key itself is never sent or logged.
+
+An `agent.yaml` always wins. A working copy inside another project is ignored
+when one independent folder remains, and a connected folder keeps its agent
+when a copy appears later. Any other repeated key is listed as
+`duplicate_project_key` and never runs. Symlinks are not followed.
+
+Being listed starts nothing. The owner decides which agents connect with
+`policy_admin_connect` (off by default). Before going back to a release older
+than Stable 21, set those agents to manual: older runners do not list them.
+
 `ready` means the adapter executable exists, not that provider login was verified.
 Project instructions and MCP configuration remain the harness's responsibility;
 verify their loading before using real projects. A workspace is a working

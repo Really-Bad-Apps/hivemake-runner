@@ -148,7 +148,8 @@ def _instructions(agent: Agent, data: dict, manager: Any) -> Instructions:
     policy, rules, folders = data["policy"], data["instructions"], data["allowed_folders"]
     _documents(policy, rules)
     admin = agent.instruction_profile == admin_policy.ADMIN
-    if policy["name"] != agent.instruction_profile or (admin and folders != []):
+    # HiveMake assigns read-only or workspace. Server admin stays tied to its host.
+    if (policy["name"] == admin_policy.ADMIN) != admin or (admin and folders != []):
         raise ValueError("profile_mismatch")
     if (
         not _root(agent.workspace)

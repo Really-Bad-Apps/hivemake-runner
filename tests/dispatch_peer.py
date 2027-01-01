@@ -115,6 +115,8 @@ async def main() -> None:
                 # Install only after constructing the proof, when the server
                 # reply arrives. Stop inside the actual SQLite transition.
                 RegistrationReply.interrupt = True
+            if (fixture / "rescan").exists():
+                await manager.refresh_async()
             await register_once(
                 RegistrationReply(), config, manager, runner_id, "Fixture", "hm_owner_fixture"
             )

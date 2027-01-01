@@ -95,6 +95,8 @@ class Echo(Agent):
                     content=TextContentBlock(type="text", text=content + "\n"),
                 ),
             )
+        if "LOCAL_CHANGE_REQUEST" in text:
+            return '{"outcome":"defer_to_manual","message":"This changes code."}'
         text = '{"outcome":"resolve","message":"Simulated result."}'
         if capture.get("admin"):
             rule = next(line for line in content.splitlines() if "PRIVATE_FIXTURE_LIMIT" in line)

@@ -175,6 +175,9 @@ Do not create a lockfile in your home directory to work around an `ENOLOCK` erro
 
 ## 3. Define the project and runner
 
+Projects that already hold a HiveMake agent key need no `agent.yaml` for
+read-only work. See [Projects without agent.yaml](../README.md#projects-without-agentyaml).
+
 The directory containing `agent.yaml` is the agent's workspace. Use the
 existing project with its harness configuration and project instructions.
 Do not create a new empty directory merely to give the runner a discovery root.

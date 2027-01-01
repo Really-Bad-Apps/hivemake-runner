@@ -142,6 +142,9 @@ async def attach(manager: Any, payload: dict) -> None:
 async def collect_profiles(manager: Any, agents: list[dict], state: dict) -> dict | None:
     phase = state["phase"]
     profiles = {}
+    # The seal check covers the installed profile, not one agent. Repeating it
+    # for every project would outlast the 90 second registration lease.
+    shared: dict[str, dict | None] = {}
     for agent in agents:
         marker = agent["id"]
         name = getattr(manager.agents.get(marker), "instruction_profile", None)
@@ -162,12 +165,18 @@ async def collect_profiles(manager: Any, agents: list[dict], state: dict) -> dic
                 except ValueError as exc:
                     log_failure(exc)
                     continue
+        if name in shared:
+            if shared[name]:
+                profiles[marker] = dict(shared[name])
+            continue
         try:
             profiles[marker] = await asyncio.to_thread(evidence, manager, marker)
         except Exception as exc:
             log_failure(exc)
             if phase == "prepare":
                 return None
+        if name != admin_policy.ADMIN:
+            shared[name] = profiles.get(marker)
     return profiles
 
 

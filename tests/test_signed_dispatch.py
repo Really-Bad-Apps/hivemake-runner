@@ -502,6 +502,18 @@ async def test_sealed_non_admin_delivery(
     assert len(calls.read_text().splitlines()) == 1
 
 
+async def test_policy_comes_from_hivemake_not_the_project_file(
+    network: httpx.AsyncClient, manager: Manager, lease: Lease
+) -> None:
+    install(manager, lease)
+    (manager.config.roots[0] / "agent.yaml").write_text("version: 1\nid: demo\nharness: codex\n")
+    data = central_message(lease, READ_ONLY)
+    raw = pack(data)
+    path = "/dispatch/v1/executions/" + data["target"]["execution_id"]
+    reply = await network.put(path, headers=headers(lease, "PUT", path, raw=raw), content=raw)
+    assert reply.status_code == 202
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -545,7 +557,7 @@ async def test_non_admin_never_falls_back(
         (root / "grant-change.json").write_text(PRIVATE)
     elif fault == "marker":
         (manager.config.roots[0] / "agent.yaml").write_text(
-            "version: 1\nid: demo\nharness: codex\n"
+            "version: 1\nid: demo\nharness: codex\nrunner:\n  instruction_profile: ticket-admin\n"
         )
     elif fault == "different_profile":
         data["policy"]["name"] = WORKSPACE

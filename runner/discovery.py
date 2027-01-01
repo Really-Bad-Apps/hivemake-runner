@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from . import project_keys
 from .instructions import PROFILE_NAME, InstructionError, load_instructions
 
 SKIP = {
@@ -38,8 +39,9 @@ class Agent:
         return asdict(self)
 
 
-def discover(roots, commands, instruction_profiles=None, central=(), admins=()):
+def discover(roots, commands, instruction_profiles=None, central=(), admins=(), connected=None):
     agents, errors, seen, duplicates = {}, [], set(), set()
+    keyed, declared = {}, {}
     for root in roots:
         if root.is_symlink() or not root.is_dir():
             errors.append({"path": str(root), "error": "root_missing_or_symlink"})
@@ -55,6 +57,9 @@ def discover(roots, commands, instruction_profiles=None, central=(), admins=()):
             if "pyvenv.cfg" in files:
                 dirs[:] = [d for d in dirs if d not in {"bin", "lib", "lib64", "include", "share"}]
             marker = base / "agent.yaml"
+            project = project_keys.read(base, files, dirs)
+            if project:
+                (declared if "agent.yaml" in files else keyed)[project.workspace] = project
             if "agent.yaml" not in files or marker in seen:
                 continue
             seen.add(marker)
@@ -106,6 +111,15 @@ def discover(roots, commands, instruction_profiles=None, central=(), admins=()):
                     agents[agent_id] = agent
             except (OSError, UnicodeError, yaml.YAMLError, ValueError, TypeError):
                 errors.append({"path": str(marker), "error": "invalid_marker"})
+    unresolved = []
+    # A host without the read-only profile keeps its declared agents only.
+    if project_keys.PROFILE in (instruction_profiles or {}):
+        usable, unresolved = project_keys.select(
+            list(keyed.values()), list(declared.values()), connected or {}
+        )
+        for project in usable:
+            agent = _keyed(project)
+            agents.setdefault(agent.id, agent)
     rows = []
     for agent in sorted(agents.values(), key=lambda a: a.id):
         command = commands.get(agent.harness)
@@ -127,4 +141,24 @@ def discover(roots, commands, instruction_profiles=None, central=(), admins=()):
                 "unavailable_reason": unavailable_reason,
             }
         )
+    for project in unresolved:
+        # Listed for the owner, never runnable.
+        rows.append(
+            {
+                **_keyed(project).to_dict(),
+                "ready": False,
+                "unavailable_reason": project_keys.DUPLICATE,
+            }
+        )
     return agents, {"agents": rows, "errors": errors}
+
+
+def _keyed(project: project_keys.Project) -> Agent:
+    (marker,) = project.markers
+    return Agent(
+        marker,
+        project.workspace.name[:128],
+        project.harness,
+        str(project.workspace),
+        project_keys.PROFILE,
+    )

@@ -130,7 +130,11 @@ async def test_hanging_installed_codex_is_stopped_with_its_children(host, monkey
     assert time.monotonic() - started < 5
     proc = Path(f"/proc/{pidfile.read_text().strip()}/stat")
     if Path("/proc").exists():
-        assert not proc.exists() or proc.read_text().split()[2] == "Z"
+        try:
+            state = proc.read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            state = "gone"
+        assert state in ("Z", "gone")
 
 
 async def test_version_check_gets_no_service_credentials(host, monkeypatch):

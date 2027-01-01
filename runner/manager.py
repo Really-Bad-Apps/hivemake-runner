@@ -63,7 +63,8 @@ class Manager:
         if not self.lease:
             return {}
         admins = {key for key, target in self.lease.targets.items() if admin_policy.FIELD in target}
-        return {"central": set(self.lease.targets), "admins": admins}
+        connected = {key: t["workspace_sha256"] for key, t in self.lease.targets.items()}
+        return {"central": set(self.lease.targets), "admins": admins, "connected": connected}
 
     def _legacy_allowed(self, marker: str) -> None:
         if not self.authenticated_dispatch:
