@@ -254,7 +254,7 @@ def test_delegated_policy_and_approved_private_change(host: SimpleNamespace) -> 
     ],
 )
 def test_private_output_rejected(text: str) -> None:
-    assert admin_policy.outcome(text) == "needs_human"
+    assert admin_policy.answer(text)["outcome"] == "needs_human"
 
 
 def test_operational_prose_is_independent_of_authority(host: SimpleNamespace) -> None:
@@ -498,3 +498,35 @@ def test_fixed_resealed_grant_requires_new_scope_review(host: SimpleNamespace) -
     assert revised.sha256 != baseline.sha256
     assert revised.text.endswith(admin_policy.LIMITS + new_scope.text)
     assert "fixedworker" not in revised.text and PRIVATE in revised.text
+
+
+@pytest.mark.parametrize(
+    "kind", ["resolve", "reject", "needs_human", "request_info", "redirect", "defer_to_manual"]
+)
+@pytest.mark.parametrize("quote", [False, True])
+def test_admin_reply(host: SimpleNamespace, kind: str, quote: bool) -> None:
+    instructions = admin_policy.resolve(host, host.data)
+    message = "Rotate worker on demo." if not quote else "Quoted: " + PRIVATE.lower()
+    result = {"outcome": kind, "message": message}
+    if kind == "needs_human":
+        result["escalation_kind"] = "approval"
+    if kind == "redirect":
+        result["target_project_id"] = str(uuid4())
+    ticket = str(uuid4())
+    run = {"id": str(uuid4()), "prompt": "\nTICKET DATA:\n" + json.dumps({"id": ticket})}
+    text = json.dumps(result).replace("_limit", r"\u005flimit")
+    session = {"instructions": instructions, "private_reply": PRIVATE + "\n" + text}
+    admin_policy.finish(run, session, host.root)
+    assert "admin_reply" not in admin_policy.status_only(run)
+    public = admin_policy.status_only(run, reply=True)
+    assert PRIVATE.lower() not in str(public).lower()
+    reply = public["admin_reply"]
+    assert reply["outcome"] == kind
+    path = host.root / f"withheld-admin-{run['id']}.json"
+    if quote:
+        assert ticket in reply["message"] and path.name in reply["message"]
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert json.loads(path.read_text()) == result
+    else:
+        assert not path.exists()
+        assert reply == result

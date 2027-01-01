@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import suppress
+from functools import partial
 from uuid import UUID, uuid4
 
 from acp.exceptions import RequestError
@@ -336,23 +337,42 @@ class Manager:
                 return False
         return True
 
-    async def _execute(self, session, run):
+    def _complete_reply(self, session: dict, run: dict, reason: str) -> None:
+        complete = reason == "end_turn" and not run["response_truncated"]
+        if admin_policy.private_run(run):
+            if reason != "cancelled" and run["status"] != "cancelling":
+                if not complete:
+                    session.pop("private_reply", None)
+                admin_policy.finish(run, session, self.config.state_dir)
+            return
+        if "receipt" in run:
+            if complete and run["status"] != "cancelling":
+                run["response"] = local_policy.final_response(
+                    session.pop("private_reply", ""), session["instructions"].private_limits
+                )
+            reason = reason if reason in ("end_turn", "cancelled") else "other"
+        run["stop_reason"] = reason
+
+    def _prepare_runtime(self, session: dict) -> None:
+        if session["runtime"] is None:
+            agent = session["agent"]
+            session["runtime"] = self.session_factory(
+                agent,
+                self.config.commands[agent.harness],
+                partial(self._emit, session),
+                self.config.startup_timeout,
+                session["instructions"],
+            )
+        if session.get("auto_close"):
+            session["runtime"].unattended = True
+            session["runtime"].run_timeout = self.config.run_timeout
+
+    async def _execute(self, session: dict, run: dict) -> None:
         failed = False
         try:
             if run["status"] == "cancelling":
                 raise asyncio.CancelledError
-            if session["runtime"] is None:
-                agent = session["agent"]
-                session["runtime"] = self.session_factory(
-                    agent,
-                    self.config.commands[agent.harness],
-                    lambda event: self._emit(session, event),
-                    self.config.startup_timeout,
-                    session["instructions"],
-                )
-            if session.get("auto_close"):
-                session["runtime"].unattended = True
-                session["runtime"].run_timeout = self.config.run_timeout
+            self._prepare_runtime(session)
             async with asyncio.timeout(self.config.run_timeout):
                 reason = await session["runtime"].prompt(run["prompt"])
             if session["agent"].harness == "codex" and reason == "end_turn":
@@ -361,25 +381,7 @@ class Manager:
                 )
                 if failure and run["status"] != "cancelling":
                     raise failure
-            if admin_policy.private_run(run):
-                if reason != "cancelled" and run["status"] != "cancelling":
-                    run["admin_outcome"] = (
-                        admin_policy.outcome(session.pop("private_reply", ""))
-                        if not run["response_truncated"] and reason == "end_turn"
-                        else "needs_human"
-                    )
-            else:
-                if "receipt" in run:
-                    if (
-                        reason == "end_turn"
-                        and run["status"] != "cancelling"
-                        and not run["response_truncated"]
-                    ):
-                        run["response"] = local_policy.final_response(
-                            session.pop("private_reply", ""), session["instructions"].private_limits
-                        )
-                    reason = reason if reason in ("end_turn", "cancelled") else "other"
-                run["stop_reason"] = reason
+            self._complete_reply(session, run, reason)
             run["status"] = (
                 "cancelled"
                 if run["status"] == "cancelling" or reason == "cancelled"

@@ -89,20 +89,46 @@ async def attach(manager: Any, payload: dict) -> None:
     phase = state["phase"]
     if phase == "prepare" and not available(manager):
         return
+    profiles = await collect_profiles(manager, payload["agents"], state)
+    if phase == "prepare" and (
+        not available(manager) or manager.discovery.get("errors") or profiles is None
+    ):
+        phase = "failed"
+    sign_proof(manager, state, payload, phase, profiles or {})
+
+
+async def collect_profiles(manager: Any, agents: list[dict], state: dict) -> dict | None:
+    phase = state["phase"]
     profiles = {}
-    for agent in payload["agents"]:
+    for agent in agents:
         marker = agent["id"]
-        if marker in state["known"] or not getattr(
-            manager.agents.get(marker), "instruction_profile", None
-        ):
+        name = getattr(manager.agents.get(marker), "instruction_profile", None)
+        if not name or (marker in state["known"] and name != admin_policy.ADMIN):
             continue
+        if name == admin_policy.ADMIN and phase == "ready":
+            if agent["busy"] or not agent["ready"]:
+                continue
+            # Avoid an expensive seal scan on every unchanged heartbeat.
+            target = manager.lease.targets.get(marker) if manager.lease else None
+            if target:
+                try:
+                    local = await asyncio.to_thread(
+                        load_instructions, name, manager.config.instruction_profiles
+                    )
+                    if local.sha256 == target.get(admin_policy.FIELD):
+                        continue
+                except ValueError:
+                    continue
         try:
             profiles[marker] = await asyncio.to_thread(evidence, manager, marker)
         except Exception:
             if phase == "prepare":
-                phase = "failed"
-    if phase == "prepare" and (not available(manager) or manager.discovery.get("errors")):
-        phase = "failed"
+                return None
+    return profiles
+
+
+def sign_proof(manager: Any, state: dict, payload: dict, phase: str, profiles: dict) -> None:
+    db = manager.store.db
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(state["private"]))
     state["counter"] += 1
     with db:

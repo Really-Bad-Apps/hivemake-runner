@@ -2,7 +2,10 @@
 
 import json
 import os
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from .compose_scope import CAPABILITY, DECLARATION, OWNED, verify_fixed
 from .dispatch_auth import Lease
@@ -28,6 +31,7 @@ def private_run(run: dict) -> bool:
     return (
         "admin_binding" in run
         or "admin_outcome" in run
+        or "admin_reply" in run
         or ("receipt" in run and (run.get("instructions") or {}).get("profile") == ADMIN)
     )
 
@@ -49,7 +53,7 @@ def binding(lease: Lease, marker: str, receipt: dict) -> str:
     )
 
 
-def status_only(run: dict) -> dict:
+def status_only(run: dict, *, reply: bool = False) -> dict:
     if not private_run(run):
         return {k: v for k, v in run.items() if k != "policy_binding"}
     return {
@@ -61,27 +65,92 @@ def status_only(run: dict) -> dict:
             "status",
             "receipt",
             "admin_outcome",
+            *(["admin_reply"] if reply else []),
             "persistence_pending",
         )
         if k in run
     }
 
 
-def outcome(text: str) -> str:
-    """Never forward free-form ACP content, including progress or malformed JSON."""
+def answer(text: str) -> dict[str, str]:
+    """Extract only the final structured reply, excluding progress and tool output."""
+    decoder = json.JSONDecoder(object_pairs_hook=unique_fields)
+    text = text.strip().removesuffix("```").rstrip()
+    for index, char in enumerate(text):
+        if char != "{":
+            continue
+        try:
+            result, end = decoder.raw_decode(text, index)
+            if end == len(text) and valid_answer(result):
+                return result
+        except (ValueError, RecursionError, UnicodeError):
+            continue
+    return {"outcome": "needs_human", "message": "No complete valid admin reply was received."}
+
+
+def valid_answer(result: object) -> bool:
+    if not isinstance(result, dict) or not all(isinstance(v, str) for v in result.values()):
+        return False
+    message = result.get("message", "")
+    if not message.strip() or len(message) > 65536:
+        return False
+    message.encode()
+    keys = {"outcome", "message"}
+    kind = result.get("outcome")
+    if kind == "redirect":
+        return (
+            set(result) == keys | {"target_project_id"}
+            and str(UUID(result["target_project_id"])) == result["target_project_id"]
+        )
+    if kind == "needs_human" and "escalation_kind" in result:
+        return set(result) == keys | {"escalation_kind"} and result["escalation_kind"] in (
+            "approval",
+            "dependency",
+            "human_session",
+        )
+    return set(result) == keys and kind in (
+        "resolve",
+        "reject",
+        "defer_to_manual",
+        "needs_human",
+        "request_info",
+    )
+
+
+def save_withheld(directory: Path, run: dict, result: dict[str, str]) -> str:
+    filename = f"withheld-admin-{run['id']}.json"
     try:
-        answer = json.loads(text, object_pairs_hook=unique_fields)
-        if (
-            isinstance(answer, dict)
-            and set(answer) == {"outcome", "message"}
-            and isinstance(answer["message"], str)
-            and answer["message"].strip()
-            and answer["outcome"] in ("resolve", "reject", "defer_to_manual", "needs_human")
-        ):
-            return answer["outcome"]
-    except (ValueError, RecursionError):
-        pass
-    return "needs_human"
+        with open(directory / filename, "x", encoding="utf-8", opener=private_file) as handle:
+            json.dump(result, handle)
+        return f"Saved in the host runner state directory as {filename}."
+    except OSError:
+        return "The host could not save the private copy."
+
+
+def private_file(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def finish(run: dict, session: dict, directory: Path) -> None:
+    result = answer(session.pop("private_reply", ""))
+    content = " ".join(result["message"].casefold().split())
+    limits = session["instructions"].private_limits
+    for line in limits.splitlines():
+        rule = " ".join(line.casefold().split())
+        if rule and rule in content:
+            location = save_withheld(directory, run, result)
+            ticket = json.loads(run["prompt"].partition("\nTICKET DATA:\n")[2])["id"]
+            result["message"] = (
+                f"Reply withheld because it quotes a private restriction. "
+                f"Outcome {result['outcome']}, ticket {ticket}, run {run['id']}. {location}"
+            )
+            break
+    run["admin_reply"] = result
+    # Pre-155 dispatchers understand only the four legacy labels.
+    kind = result["outcome"]
+    run["admin_outcome"] = (
+        kind if kind in ("resolve", "reject", "defer_to_manual") else "needs_human"
+    )
 
 
 OPERATIONS = "## Owner-approved operating procedure\n\n"
@@ -122,7 +191,7 @@ def compose(local: Instructions, procedure: str) -> Instructions:
     raw = text.encode()
     if len(raw) > MAX_INSTRUCTION_BYTES:
         raise ValueError("admin_instructions_too_large")
-    return Instructions(ADMIN, text, digest(raw), central=True)
+    return Instructions(ADMIN, text, digest(raw), central=True, private_limits=local.private_limits)
 
 
 def check_current(manager: Any, scope: str, effective: Instructions) -> None:
@@ -186,8 +255,11 @@ def resolve(manager: Any, data: dict) -> Instructions:
             or data["instructions"]["text"] != UNATTENDED_TURN_INSTRUCTIONS
         ):
             raise ValueError
-        text = installed(manager, root, ADMIN).text
-        local = load_instructions(ADMIN, {ADMIN: PolicyText(text)})
+        sealed = installed(manager, root, ADMIN)
+        local = replace(
+            load_instructions(ADMIN, {ADMIN: PolicyText(sealed.text)}),
+            private_limits=sealed.restrictions,
+        )
         effective = compose(local, procedure)
         if effective.sha256 == data["policy"]["sha256"] or blocked(root):
             raise ValueError

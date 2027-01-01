@@ -35,70 +35,73 @@ class Echo(Agent):
         self.session_options = kwargs
         return NewSessionResponse(sessionId=sid)
 
-    async def prompt(self, session_id, prompt, **kwargs):
-        self.counts[session_id] += 1
-        text = prompt[-1].text
-        capture_dispatch = "LOCAL_SIGNED_FIXTURE" in text
-        if capture_dispatch:
-            capture = {
-                "options": self.session_options,
-                "blocks": [block.text for block in prompt],
-                "secret_env": any(
-                    k.startswith("HIVEMAKE_DISPATCH_") or k == "HIVEMAKE_OWNER_API_KEY"
-                    for k in os.environ
-                ),
-            }
-            content = "".join(capture["blocks"]) + self.session_options.get("systemPrompt", {}).get(
-                "append", ""
+    def _admin_capture(self, text: str, content: str, capture: dict) -> dict:
+        assert content.count("PRIVATE_FIXTURE_LIMIT") == 1
+        assert content.count("Unattended execution lifecycle:") == 1
+        owned = "- Owned services eligible for ticket-requested deployment: "
+        assert content.count(owned) == 1
+        if "fixedworker" in content:
+            assert owned + "privateapp, fixedworker" in content.splitlines()
+            assert "- Compose-derived reserved services" not in content
+            assert "changedservice" not in content
+            assert content.count("reservedproxy") == 1
+            assert (
+                "PRIVATE_FIXTURE_LIMIT exclude reservedproxy" in content
+                or "PRIVATE_FIXTURE_LIMIT delegated exclusion reservedproxy" in content
             )
-            if "PRIVATE_FIXTURE_LIMIT" in content:
-                assert content.count("PRIVATE_FIXTURE_LIMIT") == 1
-                assert content.count("Unattended execution lifecycle:") == 1
-                owned = "- Owned services eligible for ticket-requested deployment: "
-                assert content.count(owned) == 1
-                if "fixedworker" in content:
-                    assert owned + "privateapp, fixedworker" in content.splitlines()
-                    assert "- Compose-derived reserved services" not in content
-                    assert "changedservice" not in content
-                    assert content.count("reservedproxy") == 1
-                    assert (
-                        "PRIVATE_FIXTURE_LIMIT exclude reservedproxy" in content
-                        or "PRIVATE_FIXTURE_LIMIT delegated exclusion reservedproxy" in content
-                    )
-                else:
-                    assert owned + "privateapp" in content.splitlines()
-                    assert (
-                        "- Compose-derived reserved services (v1): reservedproxy"
-                        in content.splitlines()
-                    )
-                capture = {"admin": True, "secret_env": capture["secret_env"]}
-                local = "LOCAL_SIGNED_FIXTURE_LOCAL_ADMIN" in text
-                assert content.count("## Owner-approved operating procedure") == int(not local)
-                assert content.count("## Binding local policy") == int(not local)
-                if local:
-                    assert "record the initial health" not in content
-                elif "Compare two health samples" in content:
-                    assert content.count("Compare two health samples") == 1
-                    assert "record the initial health" not in content
-                    assert "Defer maintenance if the error count rises." in content
-                    capture["revised"] = True
-                else:
-                    assert content.count("record the initial health") == 1
-            with (self.cwd / "calls.jsonl").open("a") as handle:
-                handle.write(json.dumps(capture) + "\n")
-            if not capture.get("admin"):
-                # Mirror the synthetic context in progress. Only the final answer may leave.
-                await self.conn.session_update(
-                    session_id=session_id,
-                    update=AgentMessageChunk(
-                        sessionUpdate="agent_message_chunk",
-                        content=TextContentBlock(type="text", text=content + "\n"),
-                    ),
-                )
-            text = '{"outcome":"resolve","message":"Simulated result."}'
-            if capture.get("admin"):
-                text = '{"outcome":"resolve","message":"PRIVATE_FIXTURE_LIMIT privateapp reservedproxy"}'
+        else:
+            assert owned + "privateapp" in content.splitlines()
+            assert (
+                "- Compose-derived reserved services (v1): reservedproxy"
+                in content.splitlines()
+            )
+        capture = {"admin": True, "secret_env": capture["secret_env"]}
+        local = "LOCAL_SIGNED_FIXTURE_LOCAL_ADMIN" in text
+        assert content.count("## Owner-approved operating procedure") == int(not local)
+        assert content.count("## Binding local policy") == int(not local)
+        if local:
+            assert "record the initial health" not in content
+        elif "Compare two health samples" in content:
+            assert content.count("Compare two health samples") == 1
+            assert "record the initial health" not in content
+            assert "Defer maintenance if the error count rises." in content
+            capture["revised"] = True
+        else:
+            assert content.count("record the initial health") == 1
+        return capture
 
+    async def _dispatch(self, session_id: str, prompt: list, text: str) -> str:
+        capture = {
+            "options": self.session_options,
+            "blocks": [block.text for block in prompt],
+            "secret_env": any(
+                k.startswith("HIVEMAKE_DISPATCH_") or k == "HIVEMAKE_OWNER_API_KEY"
+                for k in os.environ
+            ),
+        }
+        content = "".join(capture["blocks"]) + self.session_options.get("systemPrompt", {}).get(
+            "append", ""
+        )
+        if "PRIVATE_FIXTURE_LIMIT" in content:
+            capture = self._admin_capture(text, content, capture)
+        with (self.cwd / "calls.jsonl").open("a") as handle:
+            handle.write(json.dumps(capture) + "\n")
+        if not capture.get("admin"):
+            # Mirror the synthetic context in progress. Only the final answer may leave.
+            await self.conn.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(
+                    sessionUpdate="agent_message_chunk",
+                    content=TextContentBlock(type="text", text=content + "\n"),
+                ),
+            )
+        text = '{"outcome":"resolve","message":"Simulated result."}'
+        if capture.get("admin"):
+            rule = next(line for line in content.splitlines() if "PRIVATE_FIXTURE_LIMIT" in line)
+            text = json.dumps({"outcome": "resolve", "message": rule + " privateapp reservedproxy"})
+        return text
+
+    async def _inspect(self, prompt: list, text: str) -> str:
         if text == "maintenance_probe":
             # Run a real subprocess inside this adapter's POSIX session.
             probe = Path(__file__).with_name("maintenance_probe.py")
@@ -119,6 +122,15 @@ class Echo(Agent):
         if text == "codex_env":
             names = ("CODEX_PATH", "CODEX_CONFIG", "INITIAL_AGENT_MODE")
             text = json.dumps({name: os.environ.get(name) for name in names})
+        return text
+
+    async def prompt(self, session_id: str, prompt: list, **kwargs: object) -> PromptResponse:
+        self.counts[session_id] += 1
+        text = prompt[-1].text
+        capture_dispatch = "LOCAL_SIGNED_FIXTURE" in text
+        if capture_dispatch:
+            text = await self._dispatch(session_id, prompt, text)
+        text = await self._inspect(prompt, text)
         if text == "crash":
             sys.exit(7)
         if text == "hang":

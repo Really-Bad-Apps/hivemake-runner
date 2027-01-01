@@ -34,7 +34,8 @@ def current(manager: Any, marker: str) -> Instructions:
         admin_policy.check_current(
             manager, target[admin_policy.FIELD], admin_policy.compose(local, "")
         )
-        return local
+        # HM_ROLLOUT_ONLY. Use the same reply filter on return to the host profile.
+        return replace(local, private_limits=sealed.restrictions)
     limits = local_policy.limits(manager, name)
     local = load_instructions(name, manager.config.instruction_profiles)
 

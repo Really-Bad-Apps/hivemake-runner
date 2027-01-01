@@ -66,7 +66,7 @@ async def body(request, field, max_length):
     return value
 
 
-def create_control_app(manager):
+def create_control_app(manager: Manager) -> web.Application:
     app = web.Application(middlewares=[authenticate, errors], client_max_size=256 * 1024)
     app[MANAGER] = manager
 
@@ -138,7 +138,12 @@ def create_control_app(manager):
         ):
             raise RunnerError("execution_conflict", 409)
 
-    async def central_execution(request):
+    def public_run(request: web.Request, run: dict) -> dict:
+        # Only the signed dispatcher opting in receives the checked reply.
+        reply = bool(request.get(AUTHENTICATED)) and request.query_string == "admin_reply=1"
+        return admin_policy.status_only(run, reply=reply)
+
+    async def central_execution(request: web.Request) -> web.Response:
         lease = request.get(AUTHENTICATED)
         if not lease or request.content_type != "application/json":
             raise RunnerError("signed_dispatch_required", 403)
@@ -156,7 +161,7 @@ def create_control_app(manager):
                 != receipt["effective_policy_sha256"]
             ):
                 raise RunnerError("execution_conflict", 409)
-            return web.json_response(admin_policy.status_only(existing), status=202)
+            return web.json_response(public_run(request, existing), status=202)
         await manager.refresh_async()
         if manager.lease != lease or not manager.lease.fresh(request):
             raise RunnerError("registration_changed", 503)
@@ -173,7 +178,7 @@ def create_control_app(manager):
         run = await manager.dispatch(
             execution_id, admission.marker, admission.prompt, admission=admission
         )
-        return web.json_response(admin_policy.status_only(run), status=202)
+        return web.json_response(public_run(request, run), status=202)
 
     async def execution(request):
         if request.content_type != "application/json":
@@ -191,10 +196,10 @@ def create_control_app(manager):
         result = await manager.dispatch(request.match_info["execution_id"], **data)
         return web.json_response(result, status=202)
 
-    async def run(request):
+    async def run(request: web.Request) -> web.Response:
         result = manager.get_run(request.match_info["run_id"])
         check_binding(request, result)
-        return web.json_response(admin_policy.status_only(result))
+        return web.json_response(public_run(request, result))
 
     async def cancel(request):
         run_id = request.match_info["run_id"]
