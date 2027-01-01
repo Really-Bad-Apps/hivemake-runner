@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .. import project_keys
 from . import delegated
 from .models import ACTIVE, UpdateError, digest
 from .state import blocked, public_status, transaction
@@ -37,7 +38,7 @@ def snapshot(manager: Any) -> dict:
         "generation": metadata,
         "policy_drained": not getattr(manager, "sessions", {}),
         "effective_hashes": getattr(manager, "policy_hashes", metadata.get("policy_hashes")),
-        "agents": manager.discovery,
+        "agents": project_keys.declared_only(manager.discovery),
         "registered": manager.registered,
         "maintenance": active(manager),
         "status": public_status(root) if root else {"phase": "not_enrolled"},

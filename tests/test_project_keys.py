@@ -12,6 +12,7 @@ import pytest
 from runner import policy_setup, project_keys
 from runner.discovery import discover
 from runner.instructions import PolicyText
+from runner.updates import control
 
 ONE = "hm_first-project_" + "a" * 32
 TWO = "hm_second_" + "b" * 32
@@ -163,3 +164,27 @@ async def test_one_seal_check_for_every_project(monkeypatch: Any) -> None:
     assert (
         await policy_setup.collect_profiles(manager, agents, dict(state, phase="prepare")) is None
     )
+
+
+def test_update_checks_see_declared_projects_only(tmp_path: Path) -> None:
+    """An older updater requires the same fully ready list after the change."""
+    (tmp_path / "own").mkdir()
+    (tmp_path / "own/agent.yaml").write_text("version: 1\nid: own\nharness: codex\n")
+    manager = SimpleNamespace(
+        config=SimpleNamespace(auto_update=None),
+        discovery_task=None,
+        tasks={},
+        pending_results={},
+        cancel_tasks={},
+        runner_id="r",
+        boot_id="b",
+        registered=True,
+    )
+    _, manager.discovery = discover((tmp_path,), COMMANDS, PROFILES)
+    before = control.snapshot(manager)["agents"]
+    project(tmp_path / "one", ONE)
+    for name in ("two", "two-copy"):
+        project(tmp_path / name, TWO)
+    _, manager.discovery = discover((tmp_path,), COMMANDS, PROFILES)
+    assert len(manager.discovery["agents"]) == 3
+    assert control.snapshot(manager)["agents"] == before

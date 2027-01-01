@@ -147,6 +147,11 @@ Being listed starts nothing. The owner decides which agents connect with
 `policy_admin_connect` (off by default). Before going back to a release older
 than Stable 21, set those agents to manual: older runners do not list them.
 
+Checks before and after an update (`/maintenance` and `/update-maintenance`)
+cover the projects with an `agent.yaml` only, and need at least one. `/agents`
+lists all of them. Use Stable 22 or newer on hosts with such projects: Stable 21
+cannot be installed or updated there and returns to the previous release.
+
 `ready` means the adapter executable exists, not that provider login was verified.
 Project instructions and MCP configuration remain the harness's responsibility;
 verify their loading before using real projects. A workspace is a working

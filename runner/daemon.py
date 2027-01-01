@@ -20,6 +20,7 @@ from byteforge_loki_logging import flush_logging
 
 from . import (
     admin_policy,
+    project_keys,
     rollout_only,  # HM_ROLLOUT_ONLY — TEMPORARY. Remove after central rollout (Jason, 2026-12-31).
     upgrade_control,
 )
@@ -226,7 +227,7 @@ def create_control_app(manager: Manager) -> web.Application:
             "registered": manager.registered or not manager.config.hivemake_url,
             "idle": not manager.tasks and not manager.pending_results,
             "debug_local": os.environ.get("DEBUG_LOCAL", "true").lower() == "true",
-            "agents": manager.discovery,
+            "agents": project_keys.declared_only(manager.discovery),
         })
 
     async def deployment(request: web.Request) -> web.Response:

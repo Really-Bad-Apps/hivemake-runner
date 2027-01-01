@@ -10,6 +10,7 @@ FINGERPRINT = 48
 PROFILE = "ticket-read-only"
 DUPLICATE = "duplicate_project_key"
 LIMIT = 1024 * 1024
+MARKER = re.compile(PREFIX + "[a-f0-9]{" + str(FINGERPRINT) + "}")
 # Agent keys only. Owner and policy credentials do not identify a project.
 KEY = re.compile(r"(?<![A-Za-z0-9_])hm_(?!owner_|policy_)[A-Za-z0-9_.-]{20,200}")
 
@@ -84,6 +85,16 @@ def select(
         others = [m for m, rows in owners.items() if m != marker and project in rows]
         (ambiguous if len(found) > 1 or others else usable).append(single)
     return usable, ambiguous
+
+
+def declared_only(discovery: dict) -> dict:
+    """The projects with an agent.yaml, for checks before and after an update.
+
+    Updaters require an unchanged, fully ready list. Projects found by their key
+    come and go by themselves and older releases don't list them.
+    """
+    agents = [row for row in discovery.get("agents", []) if not MARKER.fullmatch(row["id"])]
+    return {**discovery, "agents": agents}
 
 
 def digest(workspace: Path) -> str:
