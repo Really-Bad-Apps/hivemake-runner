@@ -21,7 +21,6 @@ separate enrollment files, state locks, sockets, units and roots.
 updates/
   enrollment.json              owner authority and settings; no credentials
   bootstrap.json               original launcher generation; keep permanently
-  timer-recovery.json          retained systemd recovery generation and runner ID
   delegated-policy.json        private restriction state, pending rollback and receipt
   delegated-policy.bound       enrolled authority marker after first completed attempt
   policy-timer-status.json     last timer readiness transition and Unix timestamp
@@ -51,7 +50,8 @@ The launcher chooses a generation once and execs its interpreter/config; it does
 resolve a changing symlink separately for runtime and policies. The previous generation
 and bootstrap are retained. No automatic pruning is implemented; disk preflight refuses
 an update before downtime if staging space is insufficient. Operators may remove old
-unreferenced generations outside active updates, retaining bootstrap/current/previous and the timer recovery generation.
+unreferenced generations outside active updates, retaining bootstrap/current/previous. Keep any generation a loaded updater still
+names until the [override removal](#removing-the-stable-8-override-temporary) finishes.
 
 V1 deliberately retains the existing **same-OS-account trust boundary**. Enrollment
 requires `same_account_trust_acknowledged: true`. Files are private (0700 directories,
@@ -499,6 +499,13 @@ requires both local files.
 
 Preparation rejects changes to the owner enrollment/configuration during staging and persists only the validated grant.
 
+**Enrolling a Linux runner again:** preparation stops with `existing_updater_override`,
+before creating or downloading anything, if the updater has a drop-in in
+`~/.config/systemd/user/hivemake-update-<UUID>.service.d/` or the matching `.timer.d/`.
+Updaters run their generated units without drop-ins. One left from an earlier enrollment
+could start a release that no longer exists, while the runner itself stays online. Review
+the file, move it to a private backup outside the systemd directories and prepare again.
+
 This creates the new root, fetches and validates the selected GitHub baseline, stages it and generates units;
 it does not stop the daemon or install/enable a unit. Review the staged policies and
 configuration before either platform activation. **Mac owners now continue at
@@ -533,32 +540,26 @@ active or unreadable transaction keeps execution in the loaded timer generation.
 The original launcher stays permanently available. Incompatible protocol changes
 still require owner migration. The Linux transition below keeps protocol 1.
 
-### Automatic Linux recovery timer upgrade
+### Linux updater and policy recovery
 
-For a stock Linux installation, ship the release containing delegated policy
-support through the usual trusted stable Linux x86-64 feed. Wait for normal
-discovery and an idle switch. There is no second install action. A stock timer
-keeps its original command, unit files and bootstrap. Pending D-Bus definitions
-or other unrelated user units can stay pending. The worker never requests a
-manager reload for this path.
-
-The three supported bootstrap archives are `bf89836c` (source `75b9a93`),
-`dd37134f` (`f993c19`) and `ce838c3e` (`030c213`). Full archive and delegation
-code digests are in `runner/updates/systemd.py`. All three keep an active
-`transaction.json` in the old worker, which cannot recover an interrupted
-grant. For ordinary ticks they verify the current seal and enrollment authority
-before executing the current worker. This is why the delegated path keeps the
-release switch separate from policy recovery. Enrollment and the sealed
-generation remain unchanged. Before publishing the first pending journal,
-the worker retires any incompatible previous target in the terminal release
-record. That also prevents older rollback commands from selecting a release
-that would ignore the amended restrictions. All generation files are retained.
+Every Linux runner has the same updater: the two generated units, unchanged and without
+drop-ins, running the bootstrap release. It delegates ordinary ticks to the current
+release after verifying its seal and enrollment authority. Which release was installed
+first makes no difference. Policy changes have their own journal, so an interrupted one
+is always restored by the current release. An active `transaction.json` stays with the
+bootstrap release, which recovers interrupted release switches. Enrollment and the
+sealed generation remain unchanged by policy changes. Before publishing the first pending
+journal, the worker retires any incompatible previous target in the terminal release
+record. That also prevents older rollback commands from selecting a release that would
+ignore the amended restrictions. All generation files are retained. Policy sync never
+reloads the user manager, and unrelated pending units can stay pending.
 
 1. On an idle tick the delegated worker checks the loaded timer and launcher,
    exact commands, updater PID, unit files, absence of conflicting overrides,
    bootstrap interpreter and code, current seal, accepted manifest, service
    identity, enrollment and holds. Keep the original bootstrap permanently.
-   Pins, quarantine, disabled updates and retry holds prevent new activation.
+   Pins, quarantine, disabled updates and retry holds prevent new activation, as does
+   running an older release than the newest accepted one. Policy sync resumes after that.
 2. An authenticated decision can replace one exact restriction in the current
    effective policy. The worker atomically writes private pending state under
    the installation and settings locks after closing admission and rechecking
@@ -588,14 +589,24 @@ that would ignore the amended restrictions. All generation files are retained.
    Use the ticket receipt to confirm delivery. Readiness and runtime version
    alone cannot prove adoption.
 
-Already loaded Stable 8 recovery overrides continue to use their retained
-generation and original grant journal. Keep `timer-recovery.json` and the
-referenced generation. An override staged by Stable 8 but still unloaded
-reports `policy_timer_override_pending`. The new worker leaves it in place
-and defers policy sync until an independent manager refresh loads a verifiable
-binding. It never installs an override or requests a manager reload.
-Conflicting files or ambiguous bindings stop policy synchronization.
-Unknown bootstrap builds and launchd do not use Linux delegation.
+Changed unit files, any drop-in or an ambiguous binding stop policy synchronization
+without affecting release updates. Launchd keeps its separate grant journal.
+
+#### Removing the Stable 8 override (TEMPORARY)
+
+Stable 8 gave some runners a `90-hivemake-recovery.conf` drop-in, which ran ordinary
+ticks through a fixed newer release, and a `timer-recovery.json` record. Delete this
+section with `runner/updates/retire_override.py` once every Linux runner has neither file.
+
+The first idle tick of a release with that module checks that the file is exactly the
+runner's own and that the bootstrap release is sealed and its updater command runs. It
+then deletes the file, reloads the user manager and deletes the record. None of this
+starts while any other unit has pending changes: `policy-timer-status.json` shows
+`policy_timer_manager_dirty` and a tick after their own reload, or a reboot, does it.
+Release updates continue meanwhile, but policy sync waits. Either the old or the
+generated command works at every step, including after an interruption. Anything
+unexpected leaves the files alone. Runners with updates disabled or held keep the file
+until updates resume.
 
 ## Operation, recovery and controls
 
@@ -662,9 +673,8 @@ reporting. No owner shell,
 TTY, second approval, host ticket or escalation is involved. A ticket note
 saying the owner agreed has no authority.
 
-Stock Linux timers with [verified delegation](#automatic-linux-recovery-timer-upgrade)
-use their separate recoverable restriction state. Other installations need
-sealed grant recovery support in both the current release and loaded timer.
+Linux runners use their [separate recoverable restriction state](#linux-updater-and-policy-recovery).
+Mac runners need sealed grant recovery support in both the current release and loaded timer.
 The worker checks the effective systemd or launchd binding before delivery
 and activation. The enrolled HTTPS HiveMake origin becomes trusted
 to convey human owner decisions. The timer needs the existing registration
@@ -683,7 +693,7 @@ Capabilities, resources, placeholder values, other restrictions and other
 profiles are preserved. For example, replacing a File Friend URL prohibition
 does not grant credential sharing, staging, transfers or database writes.
 
-For timers with native grant recovery, the worker consumes the base durably in private `policy-attempt.json`, drains
+On launchd, the worker consumes the base durably in private `policy-attempt.json`, drains
 and reseals the same release using the existing grant transaction, and checks
 the restarted service and generation before reopening admission. A bundle pin
 continues to govern the release. Interrupted automatic transactions restore

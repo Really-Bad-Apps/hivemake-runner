@@ -32,7 +32,19 @@ OTHER = "Never share credentials. No dataset writes."
 
 
 @pytest.fixture
-def host(app: Installation, monkeypatch: pytest.MonkeyPatch) -> Installation:
+def service_manager(owner: Enrollment) -> dict[str, str]:
+    """Only launchd applies decisions through the grant journal. Linux tests override this."""
+    return {
+        "supervisor": "launchd",
+        "service": "ai.hivemake.runner",
+        "launchd_plist": str(Path(owner.root) / "ai.hivemake.runner.plist"),
+    }
+
+
+@pytest.fixture
+def host(
+    app: Installation, service_manager: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> Installation:
     config = Path(app.owner.config)
     content = yaml.safe_load(config.read_text())
     content.update(
@@ -47,7 +59,10 @@ def host(app: Installation, monkeypatch: pytest.MonkeyPatch) -> Installation:
     (app.release / "runner.yaml").write_bytes(config.read_bytes())
     grant = replace(app.owner.profiles["admin"], restrictions=BEFORE + "\n" + OTHER)
     app.owner = replace(
-        app.owner, profiles={"ticket-admin": grant}, config_sha256=digest(config.read_bytes())
+        app.owner,
+        profiles={"ticket-admin": grant},
+        config_sha256=digest(config.read_bytes()),
+        **service_manager,
     )
     save(app.live, app.owner)
     (app.release / "policies/admin.json").rename(app.release / "policies/ticket-admin.json")
@@ -69,6 +84,7 @@ def host(app: Installation, monkeypatch: pytest.MonkeyPatch) -> Installation:
     metadata.write_text(json.dumps(data))
     save(app.root / "schedule.json", Schedule(next_check=int(time.time()) + 86400))
     monkeypatch.setattr(engine, "Supervisor", Mock(return_value=app.service))
+    monkeypatch.setattr(engine, "LaunchdSupervisor", Mock(return_value=app.service))
     monkeypatch.setattr(grants, "Engine", engine.Engine)
     monkeypatch.setenv(decisions.OWNER_KEY_ENV, "hm_owner_fixture")
     monkeypatch.setattr(sys.stdin, "isatty", Mock(return_value=False))

@@ -16,7 +16,7 @@ from .launchd import prepare_units
 from .manifest import accept, verify
 from .models import ACTIVE, Enrollment, Manifest, Receipt, Schedule, UpdateError
 from .state import current, emit, installation_lock, save, switch, transaction
-from .systemd import systemd_units
+from .systemd import has_overrides, systemd_units
 
 
 def units(owner: Enrollment, bootstrap: Path) -> None:
@@ -63,6 +63,9 @@ async def prepare(path: Path, archive: Path | None, manifest_path: Path | None) 
     previous = read_plan(Path(owner.state))
     if previous and previous.phase in {"requested", "ready", "applying"}:
         raise UpdateError("legacy_update_active")
+    if owner.supervisor == "systemd" and has_overrides(owner):
+        # A leftover drop-in would silently replace the new updater command.
+        raise UpdateError("existing_updater_override")
     root.mkdir(parents=True, mode=0o700)
     with installation_lock(owner):
         try:

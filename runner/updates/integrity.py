@@ -59,10 +59,19 @@ def verify_generation(root: Path, owner: Enrollment) -> dict:
 
 
 def supports_recovery(release: Path) -> bool:
-    return sealed_worker(release, legacy=False)
+    """Also require the grant journal, which a launchd timer may have to recover itself."""
+    updates = release / "runner/updates"
+    return (
+        sealed_worker(release)
+        and all(
+            (updates / (module + ".py")).is_file()
+            for module in ("grants", "decisions", "supervisor")
+        )
+        and b"POLICY_RECOVERY_PROTOCOL = 1" in (updates / "worker.py").read_bytes().splitlines()
+    )
 
 
-def sealed_worker(release: Path, *, legacy: bool) -> bool:
+def sealed_worker(release: Path) -> bool:
     """Verify the retained timer code independently of the current grant authority."""
     metadata = json.loads((release / "generation.json").read_text())
     content = (release / "generation-seal.json").read_bytes()
@@ -82,19 +91,7 @@ def sealed_worker(release: Path, *, legacy: bool) -> bool:
         identity = f"{interpreter.stat().st_mode & 0o777}:{digest(interpreter.read_bytes())}"
     if entries.get(".venv/bin/python") != identity:
         return False
-    modules = {
-        "cli",
-        "enroll",
-        "worker",
-        "engine",
-        "grants",
-        "decisions",
-        "state",
-        "integrity",
-        "supervisor",
-    }
-    if legacy:
-        modules -= {"grants", "decisions", "supervisor"}
+    modules = {"cli", "enroll", "worker", "engine", "state", "integrity"}
     names = {f"runner/updates/{module}.py" for module in modules}
     # Validate the inventory in both directions, including package initializers
     # and helpers imported outside runner.updates during journal recovery.
@@ -108,11 +105,5 @@ def sealed_worker(release: Path, *, legacy: bool) -> bool:
             return False
         code = path.read_bytes()
         if entries.get(name) != f"{path.stat().st_mode & 0o777}:{digest(code)}":
-            return False
-        if (
-            not legacy
-            and name == "runner/updates/worker.py"
-            and b"POLICY_RECOVERY_PROTOCOL = 1" not in code.splitlines()
-        ):
             return False
     return True

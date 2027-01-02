@@ -5,7 +5,7 @@ import secrets
 import time
 from pathlib import Path
 
-from . import decisions, delegated, retry
+from . import decisions, delegated, retire_override, retry
 from .bundle import download, stage, validate_owner
 from .engine import Engine
 from .github import GitHub
@@ -41,7 +41,7 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
             if pending and pending.phase in ACTIVE:
                 raise UpdateError("overlapping_policy_journal")
             try:
-                await decisions.restore_stock(engine, policy)
+                await decisions.restore_linux(engine, policy)
             except Exception:
                 decisions.timer_status(engine, "delegated_restore_pending")
                 raise
@@ -66,7 +66,8 @@ async def tick(enrollment_path: Path, force: bool = False) -> None:
         if not owner.enabled or retry_status.blocked:
             retry.observe(owner, state, "waiting")
             return
-        if await decisions.poll(engine):
+        # TEMPORARY: see retire_override for the removal condition.
+        if await retire_override.finished(engine) and await decisions.poll(engine):
             return
         # A failed acknowledgement must not allow a runtime switch over a pending policy.
         policy = delegated.read(root)

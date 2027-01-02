@@ -1,27 +1,21 @@
 """Historical bootstrap sources, real policy control path, no host manager or network."""
 
-import asyncio
-import io
 import json
 import subprocess
-import sys
-import tarfile
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 import test_systemd_recovery as fixtures
 from test_grants import Interrupted
 from test_policy_decisions import AFTER, BEFORE, OTHER, issue
-from test_systemd_recovery import Manager
+from test_systemd_recovery import BOOTSTRAPS, Manager
 
 from runner.config import Config
 from runner.instructions import load_instructions
-from runner.updates import control, decisions, delegated, engine, systemd, worker
-from runner.updates.integrity import seal, verify_generation
+from runner.updates import control, decisions, delegated, engine, worker
+from runner.updates.integrity import verify_generation
 from runner.updates.models import Transaction, UpdateError
 from runner.updates.state import blocked, save, schedule, transaction
 
@@ -29,30 +23,8 @@ app = fixtures.app
 host = fixtures.host
 manifest = fixtures.manifest
 owner = fixtures.owner
-bare_manager = fixtures.bare_manager
-
-REVISIONS = {"bf89836c": "75b9a93", "dd37134f": "f993c19", "ce838c3e": "030c213"}
-
-
-def bootstrap(manager: Manager) -> None:
-    release = manager.loaded
-    source = REVISIONS[release.name[:8]]
-    archive = subprocess.check_output(["git", "archive", source, "runner"])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-        files.extractall(release, filter="data")
-    (release / ".venv/bin").mkdir(parents=True)
-    (release / ".venv/bin/python").symlink_to(sys.executable)
-    for name in ("lib", "pyvenv.cfg"):
-        (release / ".venv" / name).symlink_to(Path(sys.prefix) / name)
-    (release / "generation.json").write_text(
-        json.dumps(
-            {
-                "release": release.name,
-                "authority": manager.host.owner.authority_hash(),
-                "seal_sha256": seal(release),
-            }
-        )
-    )
+manager = fixtures.manager
+service_manager = fixtures.service_manager
 
 
 def historical_tick(manager: Manager, ordinary: bool = True) -> None:
@@ -90,41 +62,12 @@ if calls:
 
 
 @pytest.fixture
-def stock(bare_manager: Manager, monkeypatch: pytest.MonkeyPatch) -> Manager:
-    manager = bare_manager
-    bootstrap(manager)
-    app = manager.host
-    daemon = SimpleNamespace(
-        config=Config.load(Path(app.owner.config)),
-        config_path=app.release / "runner.yaml",
-        generation=control.load_generation(app.release / "runner.yaml"),
-        runner_id=app.owner.runner_id,
-        discovery_task=None,
-        tasks={},
-        pending_results={},
-        cancel_tasks={},
-        sessions={},
-        discovery={"agents": app.service.agent_rows, "errors": []},
-        registered=True,
-        inventory_changed=asyncio.Event(),
-        _flush_pending=Mock(),
-        boot_id="initial",
-    )
-    app.service.daemon = daemon
-
-    async def status(transaction_id: str | None = None) -> dict:
-        if transaction_id:
-            result = await control.reserve(daemon, {"transaction": transaction_id})
-        else:
-            result = control.snapshot(daemon)
-        return result | {"pid": 42}
-
-    monkeypatch.setattr(app.service, "status", status)
-    manager.drift = "dirty"
+def stock(manager: Manager, monkeypatch: pytest.MonkeyPatch) -> Manager:
+    manager.pending = ["dbus.service", "dbus.socket"]
     return manager
 
 
-@pytest.mark.parametrize("bare_manager", sorted(systemd.LEGACY), indirect=True)
+@pytest.mark.parametrize("manager", sorted(BOOTSTRAPS), indirect=True)
 async def test_dirty_manager_stock_delegation(stock: Manager) -> None:
     app = stock.host
     historical_tick(stock)
@@ -156,7 +99,7 @@ async def test_dirty_manager_stock_delegation(stock: Manager) -> None:
     assert delegated.read(app.root) == policy
 
 
-@pytest.mark.parametrize("bare_manager", sorted(systemd.LEGACY), indirect=True)
+@pytest.mark.parametrize("manager", sorted(BOOTSTRAPS), indirect=True)
 async def test_interrupted_policy_delegates_and_restores(
     stock: Manager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -320,80 +263,3 @@ async def test_pre_protocol_rollback_refused(stock: Manager) -> None:
     with pytest.raises(UpdateError, match="delegated_policy_unsupported"):
         await engine.Engine(app.owner, app.service).apply(old.name)
     assert not app.service.actions and not blocked(app.root)
-
-
-@pytest.mark.parametrize("bare_manager", sorted(systemd.LEGACY), indirect=True)
-async def test_stable8_dirty_deferral_still_reaches_release_switch(stock: Manager) -> None:
-    """Run Stable 8's poll, due discovery and release switch using an isolated manager."""
-    app = stock.host
-    old = app.release.parent / ("8" * 64)
-    archive = subprocess.check_output(["git", "archive", "c4fc469", "runner"])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-        files.extractall(old, filter="data")
-    source = """
-import asyncio, json, os, sys
-from pathlib import Path
-from unittest.mock import AsyncMock, Mock
-from runner.updates import decisions, engine, systemd, worker
-from runner.updates.integrity import seal
-from runner.updates.models import Enrollment
-from runner.updates.state import blocked, current, save, schedule, switch, transaction
-root=Path(sys.argv[1])
-live=root/'enrollment.json'
-owner=Enrollment.load(live)
-target=current(root)
-old=Path.cwd()
-metadata=json.loads((root/'releases'/target/'generation.json').read_text())
-metadata.update(release=old.name,seal_sha256=seal(old))
-(old/'generation.json').write_text(json.dumps(metadata))
-switch(root, old.name)
-state=schedule(root)
-state.next_check=0
-save(root/'schedule.json',state)
-service='hivemake-update-'+owner.runner_id+'.service'
-async def dirty(argv: list[str], timeout: int) -> str:
-    assert argv[-1]=='*' and argv[2]=='show'
-    return f'Id={service}\\nNeedDaemonReload=no\\nId=dbus.socket\\nNeedDaemonReload=yes\\nId=dbus.service\\nNeedDaemonReload=yes'
-async def defer(runtime: engine.Engine, anchor: Path) -> None:
-    await systemd.manager_dirty(service)
-device=Mock()
-device.binding=AsyncMock()
-device.pid=AsyncMock(return_value='41')
-device.recovery_anchor=AsyncMock(return_value=Path(sys.argv[2]))
-device.service=AsyncMock()
-async def status(*args) -> dict:
-    selected=current(root)
-    return dict(runner_id=owner.runner_id, idle=True, maintenance=blocked(root),pid=41,
-        boot_id=selected, agents=dict(errors=[],agents=[{'ready':True}]),
-        generation=json.loads((root/'releases'/selected/'generation.json').read_text()))
-device.status=status
-engine.Supervisor=Mock(return_value=device)
-systemd.command=dirty
-decisions.migrate_timer=defer
-decisions.fetch=AsyncMock(side_effect=AssertionError('no network'))
-worker.GitHub.discover=AsyncMock(return_value=None)
-os.environ[decisions.OWNER_KEY_ENV]='hm_owner_fixture'
-async def run() -> None:
-    await worker.tick(live)
-    assert json.loads((root/'policy-timer-status.json').read_text())['reason']=='policy_timer_manager_dirty'
-    worker.GitHub.discover.assert_awaited_once()
-    await engine.Engine(owner).apply(target)
-    assert transaction(root).phase=='committed' and current(root)==target
-asyncio.run(run())
-"""
-    subprocess.run(
-        [sys.executable, "-B", "-E", "-c", source, str(app.root), str(stock.loaded)],
-        cwd=old,
-        check=True,
-        timeout=15,
-    )
-    historical_tick(stock)
-    assert transaction(app.root).previous == old.name
-    await issue(app)
-    assert transaction(app.root).previous == old.name
-    await worker.tick(app.live)
-    assert delegated.read(app.root).activation
-    assert transaction(app.root).previous == app.release.name
-    assert transaction(app.root).reason == "delegated_policy_floor"
-    assert old.exists() and stock.loaded.exists() and not stock.reloads
-    historical_tick(stock)

@@ -1,4 +1,4 @@
-"""Atomic restriction state for stock Linux timers which delegate ordinary ticks."""
+"""Atomic restriction state for Linux timers, which delegate ordinary ticks."""
 
 import json
 import os

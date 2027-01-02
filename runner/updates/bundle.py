@@ -280,6 +280,7 @@ async def stage(archive: Path, manifest: Manifest, owner: Enrollment) -> Path:
         # Only an incomplete, never-current generation can be removed by the caller's lock.
         if (root / "current.json").exists() and current(root) == manifest.sha256:
             raise UpdateError("active_generation_incomplete")
+        # TEMPORARY: drop timer-recovery.json together with retire_override.
         for name in ("bootstrap.json", "timer-recovery.json"):
             reference = root / name
             if (

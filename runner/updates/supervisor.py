@@ -8,7 +8,7 @@ import aiohttp
 from .bundle import command
 from .integrity import generation_path
 from .models import Enrollment, UpdateError
-from .systemd import Timer, parse_properties
+from .systemd import inspect_timer, parse_properties
 
 
 class Supervisor:
@@ -43,7 +43,7 @@ class Supervisor:
             raise UpdateError("service_binding_changed")
 
     async def recovery_anchor(self) -> Path:
-        return (await Timer.inspect(self.owner)).release
+        return await inspect_timer(self.owner)
 
     async def pid(self) -> str:
         return await command(

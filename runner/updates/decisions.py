@@ -30,7 +30,7 @@ from .models import (
     unique_fields,
 )
 from .state import blocked, current, directory_lock, save, schedule, settings_lock, transaction
-from .systemd import LEGACY, Timer, publish, remember
+from .systemd import publish
 
 logger = logging.getLogger(__name__)
 
@@ -248,18 +248,13 @@ async def confirm_idle(engine: Engine, metadata: dict) -> None:
     validate_owner(owner)
 
 
-async def inspect_legacy(engine: Engine, anchor: Path) -> None:
+async def inspect_linux(engine: Engine) -> None:
     """Verify ordinary delegation without mutating or reloading any user units."""
     root, owner = engine.root, engine.owner
     with settings_lock(owner):
         if blocked(root):
             raise UpdateError("policy_timer_not_idle")
-        metadata = trusted_release(engine, anchor)
-        timer = await Timer.inspect(owner)
-        if timer.release != anchor:
-            raise UpdateError("policy_timer_changed")
-        if not timer.stock():
-            raise UpdateError("delegated_timer_changed")
+        metadata = trusted_release(engine, await engine.supervisor.recovery_anchor())
         delegated.require_protocol(generation_path(root, metadata["release"]))
         with directory_lock(root):
             await confirm_idle(engine, metadata)
@@ -294,26 +289,19 @@ async def poll(engine: Engine) -> bool:
         engine.validate_status(status)
         if not status["idle"] or status["maintenance"]:
             return False
-        stock = False
+        linux = engine.owner.supervisor == "systemd"
         try:
-            anchor = await engine.supervisor.recovery_anchor()
-            if engine.owner.supervisor == "systemd" and anchor.name in LEGACY:
-                await inspect_legacy(engine, anchor)
-                stock = True
-            elif delegated.read(engine.root):
-                raise UpdateError("delegated_timer_changed")
-            elif not supports_recovery(anchor):
+            if linux:
+                await inspect_linux(engine)
+            elif not supports_recovery(await engine.supervisor.recovery_anchor()):
                 raise UpdateError("policy_timer_recovery_missing")
-            if not stock and engine.owner.supervisor == "systemd":
-                # A manager restart may have loaded the override before the record write.
-                remember(engine.owner, anchor)
         except (OSError, TimeoutError, KeyError, ValueError, TypeError) as exc:
             reason = str(exc) if isinstance(exc, UpdateError) else type(exc).__name__
             timer_status(engine, reason)
             return False
-        if stock:
+        if linux:
             try:
-                return await poll_stock(engine, status, origin, key)
+                return await poll_linux(engine, status, origin, key)
             except UpdateError as exc:
                 timer_status(engine, str(exc))
                 return False
@@ -374,10 +362,17 @@ async def activate(engine: Engine, decision: Decision, generation: dict) -> bool
     return True
 
 
-async def poll_stock(engine: Engine, status: dict, origin: str, key: str) -> bool:
+async def poll_linux(engine: Engine, status: dict, origin: str, key: str) -> bool:
     root, owner = engine.root, engine.owner
     live = delegated.read(root)
-    policy = live or replace(delegated.initial(owner), nonce=Attempt.load(root).nonce)
+    # Before the first delegated change, report any outcome left by the grant journal.
+    attempt = Attempt.load(root)
+    policy = live or replace(
+        delegated.initial(owner),
+        nonce=attempt.nonce,
+        attempted=attempt.id,
+        activation=attempt.activation,
+    )
     release = generation_path(root, current(root))
     effective = delegated.hashes(policy.render(owner, release))
     if (
@@ -425,7 +420,7 @@ async def poll_stock(engine: Engine, status: dict, origin: str, key: str) -> boo
         )
         if delegated.hashes(pending.render(owner, release)) == effective:
             raise UpdateError("policy_generation_mismatch")
-        await check_stock(engine, release)
+        await check_linux(engine, release)
         with directory_lock(root):
             await confirm_idle(engine, status["generation"])
             decision.validate(owner, base)
@@ -435,7 +430,7 @@ async def poll_stock(engine: Engine, status: dict, origin: str, key: str) -> boo
             # transaction. Retire a pre-protocol target before publishing policy.
             protect_rollback(engine, prior, release)
             pending.write(root)
-        await finish_stock(engine, pending, decision)
+        await finish_linux(engine, pending, decision)
     return True
 
 
@@ -457,19 +452,18 @@ def protect_rollback(engine: Engine, prior: Transaction | None, release: Path) -
         )
 
 
-async def check_stock(engine: Engine, release: Path) -> None:
+async def check_linux(engine: Engine, release: Path) -> None:
     root, owner = engine.root, engine.owner
     await engine.supervisor.binding()
-    timer = await Timer.inspect(owner)
+    anchor = await engine.supervisor.recovery_anchor()
     if (
-        not timer.stock()
-        or trusted_release(engine, timer.release)["release"] != release.name
+        trusted_release(engine, anchor)["release"] != release.name
         or installed(root / "enrollment.json") != owner
     ):
         raise UpdateError("delegated_timer_changed")
 
 
-async def finish_stock(
+async def finish_linux(
     engine: Engine, pending: delegated.Policy, decision: Decision | None
 ) -> None:
     """Only this atomic write releases admission. An interrupted attempt always restores."""
@@ -494,7 +488,7 @@ async def finish_stock(
         raise UpdateError("delegated_policy_unverified")
     activation = None
     if decision:
-        await check_stock(engine, release)
+        await check_linux(engine, release)
         activation = dict(release=release.name, hashes=expected)
     if (
         installed(root / "enrollment.json") != owner
@@ -511,7 +505,7 @@ async def finish_stock(
     timer_status(engine, "delegated_policy_committed" if decision else "delegated_policy_restored")
 
 
-async def restore_stock(engine: Engine, pending: delegated.Policy) -> None:
+async def restore_linux(engine: Engine, pending: delegated.Policy) -> None:
     with settings_lock(engine.owner):
         if (
             not pending.previous
@@ -523,4 +517,4 @@ async def restore_stock(engine: Engine, pending: delegated.Policy) -> None:
         restored = replace(pending, restrictions=pending.previous)
         restored.owner(engine.owner)
         restored.write(engine.root)
-        await finish_stock(engine, restored, None)
+        await finish_linux(engine, restored, None)

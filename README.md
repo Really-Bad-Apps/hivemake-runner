@@ -464,7 +464,7 @@ See [AUTO_UPDATES.md](docs/AUTO_UPDATES.md) for packaging, enrollment, controls,
 report collection and the explicit same-account trust/monitoring limitations.
 For a binding restriction, approve the exact amendment once on the
 [HiveMake ticket](docs/AUTO_UPDATES.md#automatic-ticket-amendment-of-a-binding-restriction).
-Eligible stock Linux timers delegate activation and recovery without a manager reload.
+Linux timers delegate activation and recovery without a manager reload.
 [Manual grant maintenance](docs/AUTO_UPDATES.md#change-an-installed-grant) is separate.
 Never edit the live enrollment or run this from a ticket session.
 Nothing is enrolled or restarted by installing this code.
